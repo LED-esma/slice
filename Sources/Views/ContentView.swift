@@ -7,7 +7,9 @@ struct ContentView: View {
 
     var body: some View {
         Group {
-            if model.root != nil {
+            if let root = model.root, model.state == .done, root.children.isEmpty {
+                EmptyFolder(name: root.name)
+            } else if model.root != nil {
                 VStack(spacing: 0) {
                     HStack(spacing: 0) {
                         VStack(spacing: 0) {
@@ -16,7 +18,6 @@ struct ContentView: View {
                                 .padding(.horizontal, 20)
                                 .padding(.bottom, 20)
                         }
-                        .overlay(alignment: .bottom) { NoticeBar().padding(.bottom, 18) }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         Divider()
                         ItemList()
@@ -62,14 +63,52 @@ private struct Unavailable: View {
     }
 }
 
+/// The scanned folder holds nothing: its name, one plain line, and the one thing to do next.
+private struct EmptyFolder: View {
+    @Environment(Browser.self) private var browser
+    let name: String
+
+    var body: some View {
+        ContentUnavailableView {
+            Label(name, systemImage: "folder")
+        } description: {
+            Text("Empty")
+        } actions: {
+            Button("Choose Folder") { browser.chooseFolder() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+        }
+    }
+}
+
 /// One line about the whole scan: progress while it runs, totals and free space when it is done.
 private struct StatusBar: View {
     @Environment(ScanModel.self) private var model
     @Environment(Browser.self) private var browser
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        ZStack {
+            if let notice = browser.notice {
+                NoticeLine(notice: notice)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            } else {
+                scanLine
+                    .transition(.opacity)
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 14)
+        .frame(height: 38)
+        .frame(maxWidth: .infinity)
+        .clipped()
+        .background(.bar)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: browser.notice)
+    }
+
+    private var scanLine: some View {
         let _ = model.revision
-        HStack(spacing: 10) {
+        return HStack(spacing: 10) {
             switch model.state {
             case .scanning:
                 ProgressView().controlSize(.small)
@@ -106,10 +145,6 @@ private struct StatusBar: View {
                 Spacer()
             }
         }
-        .font(.callout)
-        .padding(.horizontal, 14)
-        .frame(height: 38)
-        .background(.bar)
     }
 
     private var totals: String {
@@ -120,47 +155,37 @@ private struct StatusBar: View {
     }
 }
 
-/// The quiet bar after a Move to Trash, with Undo; a trash error shows here too.
-private struct NoticeBar: View {
+/// The status line after a Move to Trash, with Undo; a trash error shows here too.
+private struct NoticeLine: View {
     @Environment(Browser.self) private var browser
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let notice: Browser.Notice
 
     var body: some View {
-        ZStack {
-            if let notice = browser.notice {
-                HStack(spacing: 12) {
-                    switch notice {
-                    case .trashed(let name):
-                        Image(systemName: "trash")
-                            .foregroundStyle(.secondary)
-                        Text("Moved \(name) to Trash")
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Button("Undo") { browser.undo() }
-                            .buttonStyle(.borderless)
-                            .fontWeight(.semibold)
-                    case .failed(let message):
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                        Text(message)
-                            .lineLimit(2)
-                        Button("Close", systemImage: "xmark") { browser.dismissNotice() }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.leading, 16)
-                .padding(.trailing, 14)
-                .padding(.vertical, 10)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator))
-                .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
-                .frame(maxWidth: 460)
-                .padding(.horizontal, 20)
-                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+        HStack(spacing: 10) {
+            switch notice {
+            case .trashed(let name):
+                Image(systemName: "trash")
+                    .foregroundStyle(.secondary)
+                Text("Moved \(name) to Trash")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 12)
+                Button("Undo") { browser.undo() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+            case .failed(let message):
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                Text(message)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(message)
+                Spacer(minLength: 12)
+                Button("Close", systemImage: "xmark") { browser.dismissNotice() }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
             }
         }
-        .animation(.snappy(duration: 0.25), value: browser.notice)
     }
 }

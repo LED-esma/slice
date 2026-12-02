@@ -11,7 +11,7 @@ struct ItemList: View {
         let focus = browser.focus
         let children = SunburstLayout.biggestFirst(focus?.children ?? [])
         if children.isEmpty {
-            empty(isRoot: focus === model.root)
+            empty
         } else {
             let total = max(focus?.size ?? 0, 1)
             let tones = browser.tones()
@@ -50,18 +50,14 @@ struct ItemList: View {
         }
     }
 
-    @ViewBuilder private func empty(isRoot: Bool) -> some View {
-        VStack(spacing: 12) {
+    /// A folder with nothing in it. (An empty scanned folder fills the whole window instead.)
+    private var empty: some View {
+        Group {
             if model.state == .scanning {
                 ProgressView().controlSize(.small)
             } else {
-                Text("This folder is empty")
+                Text("No items")
                     .foregroundStyle(.secondary)
-                if isRoot {
-                    Button("Choose Folder") { browser.chooseFolder() }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
