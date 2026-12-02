@@ -68,7 +68,7 @@ final class ScanJob: @unchecked Sendable {
         var info = stat()
         guard stat(rootPath, &info) == 0 else { return .failed(.cannotScan(rootPath, errno: errno)) }
         guard info.st_mode & S_IFMT == S_IFDIR else {
-            return .failed(SliceError(message: "Slice measures folders. This is a file: \(rootPath)"))
+            return .failed(.notAFolder(rootPath))
         }
         var dataDevice: Int32?
         if rootPath == "/" {

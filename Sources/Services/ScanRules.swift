@@ -40,6 +40,11 @@ struct SliceError: LocalizedError, Equatable {
         default: SliceError(message: "Slice can't read this folder: \(path)")
         }
     }
+
+    /// For a scan root that is a file. Names only the file, so a long path does not wrap.
+    static func notAFolder(_ path: String) -> SliceError {
+        SliceError(message: "Slice measures folders. \"\(URL(fileURLWithPath: path).lastPathComponent)\" is a file.")
+    }
 }
 
 enum TrashRules {
@@ -65,5 +70,25 @@ enum TrashRules {
             return SliceError(message: "\(node.name) has changed since the scan. Scan again to update.")
         }
         return nil
+    }
+
+    /// The folder in the tree under `root` where an item put back at `path` belongs, found by walking
+    /// the path's folder names down from the root. Nil when the tree does not show that folder, when that
+    /// folder is still being measured (the scan would overwrite it), or when it already lists an item of that name.
+    static func putBackFolder(for path: String, root: FileNode?, pending: Set<ObjectIdentifier>, scanning: Bool) -> FileNode? {
+        guard let root else { return nil }
+        let parts = (path as NSString).pathComponents
+        let rootParts = (root.path as NSString).pathComponents
+        guard parts.count > rootParts.count, Array(parts.prefix(rootParts.count)) == rootParts else { return nil }
+        var folder = root
+        for name in parts[rootParts.count ..< parts.count - 1] {
+            guard let next = folder.children.first(where: { $0.isDirectory && $0.name == name }),
+                  !pending.contains(ObjectIdentifier(next)) else { return nil }
+            folder = next
+        }
+        // While a scan runs, the root's own list of items is replaced when the scanner reports it.
+        if folder === root && scanning { return nil }
+        guard let name = parts.last, !folder.children.contains(where: { $0.name == name }) else { return nil }
+        return folder
     }
 }

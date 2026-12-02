@@ -32,11 +32,11 @@ import Observation
     @ObservationIgnored private var topLevel: [FileNode] = []
     /// Top-level folders still being scanned.
     @ObservationIgnored private var pending: Set<ObjectIdentifier> = []
-    @ObservationIgnored private var trashed: [Trashed] = []
+    /// Observed, so `canUndoTrash` and `lastTrashedName` tell views when the undo stack fills or empties.
+    private var trashed: [Trashed] = []
 
     private struct Trashed {
         let node: FileNode
-        let parent: FileNode
         let original: URL
         let inTrash: URL
     }
@@ -98,7 +98,7 @@ import Observation
         guard let inTrash = inTrash as URL? else {
             throw SliceError(message: "Moved \(node.name) to the Trash, but Slice can't undo this one. Put it back from the Trash in Finder.")
         }
-        trashed.append(Trashed(node: node, parent: parent, original: original, inTrash: inTrash))
+        trashed.append(Trashed(node: node, original: original, inTrash: inTrash))
     }
 
     /// Puts the most recently trashed item back where it was, on disk and in the tree.
@@ -125,9 +125,12 @@ import Observation
             throw SliceError(message: "Couldn't put back \(last.node.name) into \(folder.path). It is still in the Trash.")
         }
         trashed.removeLast()
-        // After a new scan the old folder is gone from the tree; the file is back on disk either way.
-        if let root, last.parent.topmost === root {
-            last.parent.insert(last.node)
+        // The tree may be from a newer scan, so find the old folder by path. If this tree does not show it,
+        // the item is back on disk only.
+        // Limit: the subtree keeps the sizes measured before the trash; Scan Again picks up later changes.
+        if let folder = TrashRules.putBackFolder(for: last.original.path, root: root, pending: pending,
+                                                 scanning: state == .scanning) {
+            folder.insert(last.node)
             revision += 1
         }
     }
