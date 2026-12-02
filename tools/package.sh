@@ -37,6 +37,6 @@ elif echo "$CHECK" | grep -q "agreement"; then
   echo "Apple needs you to accept the latest Developer agreement: sign in at https://developer.apple.com/account, accept it, then run tools/package.sh again."
 else
   echo "Built $DMG (signed, not notarized)."
-  echo "To notarize, run once:  xcrun notarytool store-credentials $PROFILE --apple-id <your Apple ID> --team-id $TEAM"
+  echo "To notarize, run once:  xcrun notarytool store-credentials $PROFILE --team-id $TEAM"
   echo "then run tools/package.sh again."
 fi
