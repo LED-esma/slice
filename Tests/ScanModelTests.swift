@@ -120,6 +120,11 @@ import XCTest
         XCTAssertEqual(model.state, .done)
         XCTAssertEqual(model.unreadableCount, 1)
         XCTAssertEqual(model.root?.size, size)
+        let locked = try XCTUnwrap(node("locked", in: try XCTUnwrap(model.root)))
+        XCTAssertEqual(locked.status, .unreadable)
+        XCTAssertEqual(locked.size, 0)
+        XCTAssertEqual(locked.fileCount, 0)
+        XCTAssertEqual(node("open", in: model.root!)?.status, .scanned)
     }
 
     func testMissingRootFails() async throws {
