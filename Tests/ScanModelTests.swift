@@ -186,7 +186,7 @@ import XCTest
         let smallSize = try write("sub/small.bin", bytes: 5_000)
         let otherSize = try write("other.bin", bytes: 20_000)
         let model = ScanModel()
-        addTeardownBlock { @MainActor in Self.undoAll(model) }
+        addTeardownBlock { @MainActor in Self.cleanUp(model) }
         model.scan(folder)
         try await waitForScan(model)
         let root = try XCTUnwrap(model.root)
@@ -227,23 +227,55 @@ import XCTest
         XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
     }
 
-    /// Puts back everything a test trashed. Stops at the first failure, since a failed undo stays on the stack.
-    private static func undoAll(_ model: ScanModel) {
+    /// Where the model put each item it still holds for undo. Read by reflection so tests add nothing to ScanModel.
+    private static func trashLocations(_ model: ScanModel) -> [URL] {
+        guard let stack = Mirror(reflecting: model).children.first(where: { $0.label == "trashed" })?.value else {
+            XCTFail("ScanModel no longer has a 'trashed' stack; update this helper")
+            return []
+        }
+        return Mirror(reflecting: stack).children.compactMap { entry in
+            Mirror(reflecting: entry.value).children.first { $0.label == "inTrash" }?.value as? URL
+        }
+    }
+
+    /// Puts back everything a test trashed. Whatever still can't go back is removed from the Trash,
+    /// but only by the exact Trash locations the model recorded for this test's own trash calls.
+    private static func cleanUp(_ model: ScanModel) {
+        let locations = trashLocations(model)
         while model.canUndoTrash {
-            do { try model.undoTrash() } catch { return }
+            do { try model.undoTrash() } catch { break }
+        }
+        for url in locations {
+            var info = stat()
+            if lstat(url.path, &info) == 0 { try? FileManager.default.removeItem(at: url) }
+        }
+    }
+
+    /// Puts the test folder back the way the put-back tests found it, then cleans up the Trash.
+    private func restoreThenCleanUp(_ model: ScanModel, newcomer: String? = nil) {
+        let base = folder!
+        addTeardownBlock { @MainActor in
+            chmod(base.path, 0o755)
+            let sub = base.appendingPathComponent("sub"), moved = base.appendingPathComponent("moved")
+            if let newcomer, model.canUndoTrash { try? FileManager.default.removeItem(atPath: newcomer) }
+            if FileManager.default.fileExists(atPath: moved.path), !FileManager.default.fileExists(atPath: sub.path) {
+                try? FileManager.default.moveItem(at: moved, to: sub)
+            }
+            Self.cleanUp(model)
         }
     }
 
     func testFailedPutBackKeepsTheUndoAndNeverOverwrites() async throws {
         let size = try write("sub/a.bin", bytes: 40_000)
         let model = ScanModel()
-        addTeardownBlock { @MainActor in Self.undoAll(model) }
         model.scan(folder)
         try await waitForScan(model)
         let root = try XCTUnwrap(model.root)
         let a = try XCTUnwrap(node("sub/a.bin", in: root))
         let path = a.url.path
+        restoreThenCleanUp(model, newcomer: path)
         try model.trash(a)
+        XCTAssertEqual(Self.trashLocations(model).count, 1)
 
         // A new file now has the old name: put-back must fail and leave the new file alone.
         let newcomer = Data("new file".utf8)
@@ -255,20 +287,58 @@ import XCTest
         XCTAssertTrue(model.canUndoTrash)
         XCTAssertEqual(model.lastTrashedName, "a.bin")
 
-        // The old folder is gone: put-back fails, the undo stays.
+        // Once the name is free again, the same undo works.
         try FileManager.default.removeItem(atPath: path)
-        let sub = folder.appendingPathComponent("sub"), moved = folder.appendingPathComponent("moved")
-        try FileManager.default.moveItem(at: sub, to: moved)
-        XCTAssertThrowsError(try model.undoTrash())
-        XCTAssertTrue(model.canUndoTrash)
-
-        // Once the folder is back, the same undo works.
-        try FileManager.default.moveItem(at: moved, to: sub)
         try model.undoTrash()
         XCTAssertFalse(model.canUndoTrash)
         XCTAssertEqual(allocated(path), size)
         XCTAssertEqual(root.size, size)
-        XCTAssertNotNil(node("sub/a.bin", in: root))
+    }
+
+    func testPutBackRemakesAMissingFolder() async throws {
+        let size = try write("sub/deep/a.bin", bytes: 8_000)
+        let model = ScanModel()
+        model.scan(folder)
+        try await waitForScan(model)
+        let root = try XCTUnwrap(model.root)
+        let a = try XCTUnwrap(node("sub/deep/a.bin", in: root))
+        let path = a.url.path
+        restoreThenCleanUp(model)
+        try model.trash(a)
+
+        // Both of its old folders are gone.
+        try FileManager.default.moveItem(at: folder.appendingPathComponent("sub"), to: folder.appendingPathComponent("moved"))
+        try model.undoTrash()
+        XCTAssertFalse(model.canUndoTrash)
+        XCTAssertEqual(allocated(path), size)
+        XCTAssertEqual(root.size, size)
+        XCTAssertNotNil(node("sub/deep/a.bin", in: root))
+    }
+
+    func testPutBackThatStillFailsNamesTheFolderAndKeepsTheUndo() async throws {
+        let size = try write("sub/a.bin", bytes: 8_000)
+        let model = ScanModel()
+        model.scan(folder)
+        try await waitForScan(model)
+        let root = try XCTUnwrap(model.root)
+        let a = try XCTUnwrap(node("sub/a.bin", in: root))
+        let path = a.url.path
+        restoreThenCleanUp(model)
+        try model.trash(a)
+
+        // Its old folder is gone and can't be made again, because its parent is read-only.
+        try FileManager.default.moveItem(at: folder.appendingPathComponent("sub"), to: folder.appendingPathComponent("moved"))
+        XCTAssertEqual(chmod(folder.path, 0o555), 0)
+        XCTAssertThrowsError(try model.undoTrash()) { error in
+            let message = (error as? SliceError)?.message ?? "\(error)"
+            XCTAssertTrue(message.contains(URL(fileURLWithPath: path).deletingLastPathComponent().path), message)
+        }
+        XCTAssertTrue(model.canUndoTrash)
+
+        XCTAssertEqual(chmod(folder.path, 0o755), 0)
+        try model.undoTrash()
+        XCTAssertFalse(model.canUndoTrash)
+        XCTAssertEqual(allocated(path), size)
     }
 
     func testTrashRefusesWhatIsGoneOrChangedKind() async throws {
@@ -276,7 +346,7 @@ import XCTest
         try write("swap.bin", bytes: 1_000)
         let keep = try write("keep.bin", bytes: 1_000)
         let model = ScanModel()
-        addTeardownBlock { @MainActor in Self.undoAll(model) }
+        addTeardownBlock { @MainActor in Self.cleanUp(model) }
         model.scan(folder)
         try await waitForScan(model)
         let root = try XCTUnwrap(model.root)
