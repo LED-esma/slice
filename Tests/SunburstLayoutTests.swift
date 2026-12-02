@@ -73,6 +73,14 @@ final class SunburstLayoutTests: XCTestCase {
         }
     }
 
+    func testTheListPutsFoldersNotScannedYetFirstByName() {
+        func closed(_ name: String) -> FileNode { let n = FileNode(name: name, isDirectory: true, size: 0); n.mark(.notScanned); return n }
+        let a = file("A", 5_000_000), b = file("B", 9_000_000)
+        XCTAssertEqual(SunburstLayout.listOrder([a, closed("Desktop"), b, closed("Documents")]).map(\.name),
+                       ["Desktop", "Documents", "B", "A"])
+        XCTAssertEqual(SunburstLayout.listOrder([a, b]).map(\.name), ["B", "A"])
+    }
+
     func testCurrentlyScanningTopLevelIsSortedForDisplay() {
         let small = file("small", 5), big = file("big", 50), mid = file("mid", 20)
         XCTAssertEqual(SunburstLayout.biggestFirst([small, big, mid]).map(\.name), ["big", "mid", "small"])

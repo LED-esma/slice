@@ -36,7 +36,7 @@ struct ContentView: View {
         }
         .frame(minWidth: 760, minHeight: 480)
         .background(.background)
-        .navigationTitle(browser.showsStart ? "Slice" : model.root?.name ?? "Slice")
+        .navigationTitle(browser.showsStart ? "Slice" : Wording.windowTitle(rootName: model.root?.name, places: model.places))
         .toolbar {
             // The start screen has its own way to choose, so it shows no toolbar buttons.
             if !browser.showsStart {

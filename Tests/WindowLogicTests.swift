@@ -44,6 +44,22 @@ final class WindowLogicTests: XCTestCase {
         XCTAssertEqual(Wording.symbol(for: .volume), "externaldrive")
     }
 
+    func testOnlyALocalFolderCanBeDropped() {
+        XCTAssertTrue(Wording.canScanDropped(isFileURL: true, isDirectory: true))
+        XCTAssertFalse(Wording.canScanDropped(isFileURL: true, isDirectory: false), "a file")
+        XCTAssertFalse(Wording.canScanDropped(isFileURL: true, isDirectory: nil), "unreadable")
+        XCTAssertFalse(Wording.canScanDropped(isFileURL: false, isDirectory: true), "a web address")
+    }
+
+    func testTheTitleNamesTheStartupDiskForAWholeDiskScan() {
+        let places = [Place(name: "Home", url: URL(fileURLWithPath: "/Users/me"), kind: .homeFolder, total: nil, free: nil),
+                      Place(name: "Macintosh HD", url: URL(fileURLWithPath: "/"), kind: .startupDisk, total: 1, free: 1)]
+        XCTAssertEqual(Wording.windowTitle(rootName: "/", places: places), "Macintosh HD")
+        XCTAssertEqual(Wording.windowTitle(rootName: "/", places: []), "/")
+        XCTAssertEqual(Wording.windowTitle(rootName: "me", places: places), "me")
+        XCTAssertEqual(Wording.windowTitle(rootName: nil, places: places), "Slice")
+    }
+
     // MARK: Chart
 
     func testAFolderLeftClosedHasNoSliceAndIsNotASmallerItem() {
@@ -76,6 +92,28 @@ final class WindowLogicTests: XCTestCase {
         browser.goToStart()
         model.scan(URL(fileURLWithPath: "/var/empty"))
         XCTAssertFalse(browser.showsStart, "a folder opened on the app from outside the window shows too")
+    }
+
+    @MainActor func testOnlyAClosedFolderCanBeScannedOnRequest() {
+        let model = ScanModel(protected: ProtectedFolders.none, fullDiskAccessProbe: { false })
+        let browser = Browser(model: model)
+        browser.scan(URL(fileURLWithPath: "/var/empty"))
+        let closed = folder("Desktop", .notScanned), open = folder("Music", size: 10)
+        model.root?.setChildren([open, closed])
+        XCTAssertFalse(browser.canScan(closed), "not while a scan is running")
+        model.cancel()
+        XCTAssertTrue(browser.canScan(closed))
+        XCTAssertFalse(browser.canScan(open))
+    }
+
+    @MainActor func testTheStartScreenStaysOffWhenANewScanReplacesTheTree() {
+        let model = ScanModel(protected: ProtectedFolders.none, fullDiskAccessProbe: { false })
+        let browser = Browser(model: model)
+        browser.scan(URL(fileURLWithPath: "/var/empty"))
+        browser.goToStart()
+        XCTAssertTrue(browser.showsStart)
+        browser.scan(URL(fileURLWithPath: "/var/empty"))
+        XCTAssertFalse(browser.showsStart)
     }
 
     @MainActor func testAFolderLeftClosedCanBeShownButNotTrashedOrOpened() {
