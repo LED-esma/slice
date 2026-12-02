@@ -45,19 +45,35 @@ enum Places {
         volumes.filter { !$0.isRoot && (!$0.isLocal || !$0.isInternal) }.map(\.url.path)
     }
 
-    /// The volumes mounted now, read from each mount point's volume values. Nothing inside a volume is opened.
-    static func mountedVolumes() -> [VolumeFacts] {
-        let keys: [URLResourceKey] = [.volumeLocalizedNameKey, .volumeIsRootFileSystemKey, .volumeIsLocalKey,
-                                      .volumeIsInternalKey, .volumeTotalCapacityKey,
-                                      .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]
-        let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
-        return urls.compactMap { url in
-            guard let values = try? url.resourceValues(forKeys: Set(keys)) else { return nil }
-            let free = values.volumeAvailableCapacityForImportantUsage ?? values.volumeAvailableCapacity.map(Int64.init)
-            return VolumeFacts(url: url, name: values.volumeLocalizedName ?? url.lastPathComponent,
-                               isRoot: values.volumeIsRootFileSystem ?? false, isLocal: values.volumeIsLocal ?? false,
-                               isInternal: values.volumeIsInternal ?? false,
-                               total: values.volumeTotalCapacity.map(Int64.init), free: free)
+    /// The volumes mounted now. Nothing inside a volume is opened.
+    /// The mount table is read without waiting on any file system (MNT_NOWAIT), so a stalled network mount
+    /// can't freeze the window. Network volumes get no further calls; only local ones are asked for their
+    /// name, whether they are internal, and (with `readingCapacity`) their size and free space.
+    static func mountedVolumes(readingCapacity: Bool = true) -> [VolumeFacts] {
+        var table: UnsafeMutablePointer<statfs>?
+        let count = getmntinfo_r_np(&table, MNT_NOWAIT)
+        guard count > 0, let table else { return [] }
+        defer { free(table) }
+        return (0..<Int(count)).compactMap { i in
+            var mount = table[i]
+            // Hidden system volumes, the same ones FileManager's skipHiddenVolumes leaves out.
+            if mount.f_flags & UInt32(MNT_DONTBROWSE) != 0 { return nil }
+            let path = withUnsafeBytes(of: &mount.f_mntonname) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+            let url = URL(fileURLWithPath: path, isDirectory: true)
+            guard mount.f_flags & UInt32(MNT_LOCAL) != 0 else {
+                return VolumeFacts(url: url, name: url.lastPathComponent, isRoot: false, isLocal: false,
+                                   isInternal: false, total: nil, free: nil)
+            }
+            var keys: Set<URLResourceKey> = [.volumeLocalizedNameKey, .volumeIsInternalKey]
+            if readingCapacity {
+                keys.formUnion([.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+            }
+            let values = try? url.resourceValues(forKeys: keys)
+            let free = values?.volumeAvailableCapacityForImportantUsage ?? values?.volumeAvailableCapacity.map(Int64.init)
+            return VolumeFacts(url: url, name: values?.volumeLocalizedName ?? url.lastPathComponent,
+                               isRoot: mount.f_flags & UInt32(MNT_ROOTFS) != 0, isLocal: true,
+                               isInternal: values?.volumeIsInternal ?? false,
+                               total: values?.volumeTotalCapacity.map(Int64.init), free: free)
         }
     }
 }

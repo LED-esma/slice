@@ -42,13 +42,26 @@ struct ScanRules: Sendable {
 
 /// Folders where macOS may show a privacy dialog the moment an app opens them.
 /// The scanner never opens them unless the user picked them or asked for them.
+///
+/// Paths are compared ignoring case, as the startup disk does, so /users/ME/desktop still matches.
+/// Limit: on a case-sensitive disk, a folder whose name differs from a protected one only in case is also
+/// left closed. It can still be scanned on request.
 struct ProtectedFolders: Sendable, Equatable {
-    /// Exact folders, as full paths.
-    var folders: Set<String>
-    /// Folders in which any `*.photoslibrary` package, at any depth, is protected.
-    var photoFolders: Set<String>
+    /// Exact folders in the home folder, stored in lowercase.
+    let folders: Set<String>
+    /// Mount points of external and network volumes, stored in lowercase.
+    let volumes: Set<String>
+    /// Folders in which any `*.photoslibrary` package, at any depth, is protected. Stored in lowercase.
+    let photoFolders: Set<String>
     /// Folders the user has already scanned on request. They are no longer deferred.
-    var allowed: Set<String> = []
+    var allowed: Set<String> = [] { didSet { allowedKeys = Set(allowed.map(Self.key)) } }
+    private var allowedKeys: Set<String> = []
+
+    init(folders: Set<String>, volumes: Set<String> = [], photoFolders: Set<String>) {
+        self.folders = Set(folders.map(Self.key))
+        self.volumes = Set(volumes.map(Self.key))
+        self.photoFolders = Set(photoFolders.map(Self.key))
+    }
 
     static let none = ProtectedFolders(folders: [], photoFolders: [])
 
@@ -59,21 +72,24 @@ struct ProtectedFolders: Sendable, Equatable {
         let inHome = ["Desktop", "Documents", "Downloads",
                       "Library/Mobile Documents", "Library/CloudStorage", "Library/Containers",
                       "Library/Group Containers", "Library/Mail", "Library/Messages", "Library/Safari"]
-        let folders = inHome.map { normalized(home + "/" + $0) } + volumes.map(normalized)
-        return ProtectedFolders(folders: Set(folders), photoFolders: [normalized(home + "/Pictures")])
+        return ProtectedFolders(folders: Set(inHome.map { normalized(home + "/" + $0) }),
+                                volumes: Set(volumes.map(normalized)),
+                                photoFolders: [normalized(home + "/Pictures")])
     }
 
     /// Whether `path` is itself a protected folder that has not been allowed.
     func contains(_ path: String) -> Bool {
-        if folders.isEmpty && photoFolders.isEmpty { return false }
-        guard !allowed.contains(path) else { return false }
-        if folders.contains(path) { return true }
+        if folders.isEmpty && volumes.isEmpty && photoFolders.isEmpty { return false }
+        let path = Self.key(path)
+        guard !allowedKeys.contains(path) else { return false }
+        if folders.contains(path) || volumes.contains(path) { return true }
         return path.hasSuffix(".photoslibrary") && photoFolders.contains { Self.isInside(path, $0) }
     }
 
     /// Whether `path` is a protected folder or lies inside one.
     func encloses(_ path: String) -> Bool {
-        if folders.contains(where: { path == $0 || Self.isInside(path, $0) }) { return true }
+        let path = Self.key(path)
+        if folders.union(volumes).contains(where: { path == $0 || Self.isInside(path, $0) }) { return true }
         // A photo library anywhere along the path counts too.
         var parts = (path as NSString).pathComponents
         while parts.count > 1 {
@@ -88,14 +104,26 @@ struct ProtectedFolders: Sendable, Equatable {
 
     /// Whether a scan of `root` could reach a protected folder.
     func mayDefer(below root: String) -> Bool {
-        folders.contains { Self.isInside($0, root) }
+        let root = Self.key(root)
+        return folders.union(volumes).contains { Self.isInside($0, root) }
             || photoFolders.contains { $0 == root || Self.isInside($0, root) || Self.isInside(root, $0) }
+    }
+
+    /// Whether consent for `path` may be saved. A volume's mount point may not: another disk can be
+    /// mounted at the same place later.
+    func canRemember(_ path: String) -> Bool {
+        !volumes.contains(Self.key(path))
     }
 
     /// Whether `path` is strictly inside `folder`, comparing whole names (Documents2 is not inside Documents).
     static func isInside(_ path: String, _ folder: String) -> Bool {
-        let p = (path as NSString).pathComponents, f = (folder as NSString).pathComponents
+        let p = (key(path) as NSString).pathComponents, f = (key(folder) as NSString).pathComponents
         return p.count > f.count && Array(p.prefix(f.count)) == f
+    }
+
+    /// The form paths are compared in.
+    private static func key(_ path: String) -> String {
+        path.lowercased()
     }
 
     private static func normalized(_ path: String) -> String {

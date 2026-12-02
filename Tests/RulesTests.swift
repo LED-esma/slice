@@ -152,6 +152,35 @@ final class RulesTests: XCTestCase {
         XCTAssertFalse(protected.mayDefer(below: "/private/var/folders/x"))
     }
 
+    func testProtectedFoldersMatchInAnyCase() {
+        XCTAssertTrue(protected.contains("/users/ME/desktop"))
+        XCTAssertTrue(protected.contains("/Users/me/LIBRARY/containers"))
+        XCTAssertTrue(protected.contains("/Users/me/pictures/Trip.PHOTOSLIBRARY"))
+        XCTAssertFalse(protected.contains("/users/me/documents2"), "whole names still")
+        XCTAssertTrue(protected.encloses("/USERS/me/Documents/Projects"))
+        XCTAssertTrue(protected.mayDefer(below: "/users/ME"))
+        let rules = ScanRules.forRoot("/users/ME", rootDevice: 2, dataDevice: nil, protected: protected)
+        XCTAssertEqual(rules.descent(path: "/users/ME/Desktop", device: 2), .deferred)
+
+        var allowed = protected
+        allowed.allowed = ["/USERS/ME/DESKTOP"]
+        XCTAssertFalse(allowed.contains("/Users/me/Desktop"), "consent saved in another case still counts")
+    }
+
+    func testOnlyFoldersNotVolumesMayBeRemembered() {
+        XCTAssertTrue(protected.canRemember("/Users/me/Desktop"))
+        XCTAssertFalse(protected.canRemember("/Volumes/USB"), "another disk may be mounted there later")
+        XCTAssertFalse(protected.canRemember("/volumes/usb"))
+    }
+
+    func testTheMountTableNamesTheStartupDiskWithoutCapacity() {
+        let volumes = Places.mountedVolumes(readingCapacity: false)
+        let disk = volumes.first(where: \.isRoot)
+        XCTAssertEqual(disk?.url.path, "/")
+        XCTAssertNil(disk?.total, "capacity is not read when not asked for")
+        XCTAssertFalse(volumes.contains { $0.url.path == "/System/Volumes/Data" }, "hidden system volumes are left out")
+    }
+
     func testSavedAllowedFoldersKeepOnlyFullPaths() {
         XCTAssertEqual(AllowedFolders.read(["/Users/me/Desktop", "relative", 7, "/Volumes/USB"]), ["/Users/me/Desktop", "/Volumes/USB"])
         XCTAssertEqual(AllowedFolders.read("not a list"), [])
