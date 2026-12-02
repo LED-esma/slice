@@ -9,7 +9,7 @@ struct ItemList: View {
     var body: some View {
         let _ = model.revision
         let focus = browser.focus
-        let children = SunburstLayout.biggestFirst(focus?.children ?? [])
+        let children = SunburstLayout.listOrder(focus?.children ?? [])
         if children.isEmpty {
             empty
         } else {
@@ -17,9 +17,13 @@ struct ItemList: View {
             let tones = browser.tones()
             List(selection: selection(in: children)) {
                 ForEach(children) { node in
-                    ItemRow(name: node.name, size: node.size, share: Double(node.size) / Double(total),
+                    let measuring = browser.isMeasuring(node)
+                    ItemRow(name: node.name, size: Wording.rowSize(of: node, measuring: measuring),
+                            share: Double(node.size) / Double(total),
                             tone: tones[ObjectIdentifier(node)] ?? .neutral(0), isFolder: node.isDirectory,
-                            measuring: browser.isMeasuring(node), hover: browser.hoverMark(for: node))
+                            measuring: measuring, hover: browser.hoverMark(for: node),
+                            scan: node.status == .notScanned && !measuring
+                                ? ScanButton(enabled: browser.canScan(node)) { browser.scanFolder(node) } : nil)
                         .tag(ObjectIdentifier(node))
                         .onHover { inside in browser.pointer(inRow: node, inside: inside) }
                 }
@@ -64,49 +68,77 @@ struct ItemList: View {
     }
 }
 
+/// The Scan button on a row for a folder the scan left closed.
+private struct ScanButton {
+    let enabled: Bool
+    let action: () -> Void
+}
+
 private struct ItemRow: View {
     @Environment(\.colorScheme) private var colorScheme
     let name: String
-    let size: Int64
+    let size: Wording.RowSize
     let share: Double
     let tone: Tone
     let isFolder: Bool
     let measuring: Bool
     /// Read only here, so a hover change redraws this row and not the list.
     let hover: HoverMark
+    /// Only on a folder the scan left closed.
+    let scan: ScanButton?
 
     var body: some View {
         let (r, g, b) = tone.rgb(dark: colorScheme == .dark)
         let color = Color(red: r, green: g, blue: b)
+        let unknown = size == .notScanned || size == .scanning
         HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 3)
-                .fill(color.opacity(measuring ? 0.5 : 1))
-                .frame(width: 12, height: 12)
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
-                    Text(name)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer(minLength: 4)
-                    if measuring { ProgressView().controlSize(.mini) }
-                    Text(measuring ? formatBytes(size) : sizeText(size))
-                        .monospacedDigit()
-                        .foregroundStyle(measuring ? .tertiary : .secondary)
+            HStack(spacing: 10) {
+                // A size not known yet gets an outline in place of a color.
+                if unknown {
+                    RoundedRectangle(cornerRadius: 3)
+                        .strokeBorder(.tertiary, style: StrokeStyle(lineWidth: 1.2, dash: [2.5, 1.5]))
+                        .frame(width: 12, height: 12)
+                } else {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(color.opacity(measuring ? 0.5 : 1))
+                        .frame(width: 12, height: 12)
                 }
-                ShareBar(share: share, color: color)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 8) {
+                        Text(name)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        if measuring { ProgressView().controlSize(.mini) }
+                        Text(size.text)
+                            .monospacedDigit()
+                            .foregroundStyle(measuring && !unknown ? .tertiary : .secondary)
+                    }
+                    ShareBar(share: share, color: color)
+                        .opacity(unknown ? 0 : 1)
+                }
             }
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.tertiary)
-                .opacity(isFolder ? 1 : 0)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(isFolder ? "\(name), folder" : name)
+            .accessibilityValue(unknown || size == .noAccess ? size.text
+                                : "\(size.text), \(share.formatted(.percent.precision(.fractionLength(0))))")
+            if let scan {
+                Button("Scan", action: scan.action)
+                    .controlSize(.small)
+                    .disabled(!scan.enabled)
+                    .accessibilityLabel("Scan \(name)")
+            } else {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .opacity(isFolder && !unknown && size != .noAccess ? 1 : 0)
+                    .accessibilityHidden(true)
+            }
         }
         .padding(.vertical, 4)
         .padding(.horizontal, 4)
         .background(RoundedRectangle(cornerRadius: 6).fill(.primary.opacity(hover.on ? 0.07 : 0)))
         .contentShape(Rectangle())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(isFolder ? "\(name), folder" : name)
-        .accessibilityValue("\(measuring ? formatBytes(size) : sizeText(size)), \(share.formatted(.percent.precision(.fractionLength(0))))")
     }
 }
 
@@ -137,6 +169,10 @@ struct ItemActions: View {
     var body: some View {
         if browser.canZoom(into: node) {
             Button("Zoom In") { browser.zoom(into: node) }
+        }
+        if node.status == .notScanned {
+            Button("Scan") { browser.scanFolder(node) }
+                .disabled(!browser.canScan(node))
         }
         Button("Show in Finder") { browser.reveal(node) }
         Divider()

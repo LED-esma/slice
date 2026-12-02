@@ -18,23 +18,37 @@ final class ScanJob: @unchecked Sendable {
         var progress: [Int: (size: Int64, files: Int)] = [:]
         var scannedCount = 0
         var unreadableCount = 0
+        /// Protected folders left closed and marked "not scanned".
+        var notScannedCount = 0
         var currentPath = ""
         var outcome: Outcome?
     }
 
     let rootPath: String
+    private let protected: ProtectedFolders
+    private let traceOpens: Bool
 
     private let lock = NSLock()
     private var cancelled = false
     private var pending = Update()
     private var progress: [Int: (size: Int64, files: Int)] = [:]
     private var outcome: Outcome?
+    private var opened: [String] = []
 
     private let linkLock = NSLock()
     private var seenLinks = Set<HardLinkKey>()
     private var rules = ScanRules(devices: [], skipped: [])
 
-    init(rootPath: String) { self.rootPath = rootPath }
+    /// `protected` folders below the root are left closed. With `traceOpens`, every folder opened is
+    /// printed to stderr and kept in `openedPaths`.
+    init(rootPath: String, protected: ProtectedFolders = .none, traceOpens: Bool = false) {
+        self.rootPath = rootPath
+        self.protected = protected
+        self.traceOpens = traceOpens
+    }
+
+    /// Every folder this job opened, in order. Recorded only with `traceOpens`.
+    var openedPaths: [String] { lock.withLock { opened } }
 
     func cancel() { lock.withLock { cancelled = true } }
 
@@ -75,10 +89,10 @@ final class ScanJob: @unchecked Sendable {
             var data = stat()
             if stat("/System/Volumes/Data", &data) == 0 { dataDevice = data.st_dev }
         }
-        rules = ScanRules.forRoot(rootPath, rootDevice: info.st_dev, dataDevice: dataDevice)
+        rules = ScanRules.forRoot(rootPath, rootDevice: info.st_dev, dataDevice: dataDevice, protected: protected)
 
         let entries: [Entry]
-        switch Self.readFolder(rootPath, isCancelled: { self.isCancelled }) {
+        switch list(rootPath) {
         case .success(let listing):
             entries = listing.entries
             lock.withLock { pending.unreadableCount += listing.unreadable }
@@ -91,8 +105,10 @@ final class ScanJob: @unchecked Sendable {
             let node = makeNode(entry)
             if entry.kind == .directory {
                 let path = Self.join(rootPath, entry.name)
-                if rules.shouldDescend(path: path, device: entry.device) {
-                    folders.append((topLevel.count, FileNode(name: entry.name, isDirectory: true, size: 0), path))
+                switch rules.descent(path: path, device: entry.device) {
+                case .enter: folders.append((topLevel.count, FileNode(name: entry.name, isDirectory: true, size: 0), path))
+                case .deferred: leaveClosed(node)
+                case .skip: break
                 }
             }
             topLevel.append(node)
@@ -120,11 +136,13 @@ final class ScanJob: @unchecked Sendable {
         if isCancelled { return }
         let entries: [Entry]
         let unreadable: Int
-        switch Self.readFolder(path, isCancelled: { self.isCancelled }) {
+        switch list(path) {
         case .success(let listing):
             entries = listing.entries
             unreadable = listing.unreadable
         case .failure:
+            node.mark(.unreadable)
+            node.finish()
             lock.withLock { pending.unreadableCount += 1 }
             return
         }
@@ -138,7 +156,11 @@ final class ScanJob: @unchecked Sendable {
             children.append(child)
             if entry.kind == .directory {
                 let childPath = Self.join(path, entry.name)
-                if rules.shouldDescend(path: childPath, device: entry.device) { subfolders.append((child, childPath)) }
+                switch rules.descent(path: childPath, device: entry.device) {
+                case .enter: subfolders.append((child, childPath))
+                case .deferred: leaveClosed(child)
+                case .skip: break
+                }
             } else {
                 bytes += child.size
                 files += 1
@@ -161,6 +183,22 @@ final class ScanJob: @unchecked Sendable {
             walk(only.node, path: only.path, top: top)
         }
         node.finish()
+    }
+
+    /// A protected folder: named in the tree from its parent's listing, never opened.
+    private func leaveClosed(_ node: FileNode) {
+        node.mark(.notScanned)
+        node.finish()
+        lock.withLock { pending.notScannedCount += 1 }
+    }
+
+    /// Lists one folder, first noting it when tracing.
+    private func list(_ path: String) -> Result<Listing, ReadError> {
+        if traceOpens {
+            lock.withLock { opened.append(path) }
+            FileHandle.standardError.write(Data("Slice opens \(path)\n".utf8))
+        }
+        return Self.readFolder(path, isCancelled: { self.isCancelled })
     }
 
     private func makeNode(_ entry: Entry) -> FileNode {

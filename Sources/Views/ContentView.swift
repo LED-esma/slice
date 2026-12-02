@@ -1,13 +1,17 @@
 import SwiftUI
 
-/// The Slice window: the ring chart and its path bar on the left, the list on the right, the status line below.
+/// The Slice window: the start screen, or the ring chart and its path bar on the left, the list on the right,
+/// the status line below.
 struct ContentView: View {
     @Environment(ScanModel.self) private var model
     @Environment(Browser.self) private var browser
+    @State private var dropping = false
 
     var body: some View {
         Group {
-            if let root = model.root, model.state == .done, root.children.isEmpty {
+            if browser.showsStart {
+                StartScreen()
+            } else if let root = model.root, model.state == .done, root.children.isEmpty {
                 EmptyFolder(name: root.name)
             } else if model.root != nil {
                 VStack(spacing: 0) {
@@ -32,12 +36,29 @@ struct ContentView: View {
         }
         .frame(minWidth: 760, minHeight: 480)
         .background(.background)
-        .navigationTitle(model.root?.name ?? "Slice")
+        .navigationTitle(browser.showsStart ? "Slice" : Wording.windowTitle(rootName: model.root?.name, places: model.places))
         .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button("Choose Folder", systemImage: "folder") { browser.chooseFolder() }
-                Button("Scan Again", systemImage: "arrow.clockwise") { browser.scanAgain() }
-                    .disabled(model.root == nil || model.state == .scanning)
+            // The start screen has its own way to choose, so it shows no toolbar buttons.
+            if !browser.showsStart {
+                ToolbarItem(placement: .navigation) {
+                    Button("Back", systemImage: "chevron.backward") { browser.goToStart() }
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button("Choose Folder", systemImage: "folder") { browser.chooseFolder() }
+                    Button("Scan Again", systemImage: "arrow.clockwise") { browser.scanAgain() }
+                        .disabled(model.root == nil || model.state == .scanning)
+                }
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            browser.scanDropped(urls)
+        } isTargeted: { dropping = $0 }
+        .overlay {
+            if dropping {
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(Color.accentColor, lineWidth: 3)
+                    .padding(4)
+                    .allowsHitTesting(false)
             }
         }
     }
@@ -123,17 +144,25 @@ private struct StatusBar: View {
             case .done:
                 Text(totals)
                 if model.unreadableCount > 0 {
-                    Label(model.unreadableCount == 1 ? "1 folder could not be read"
-                          : "\(model.unreadableCount.formatted()) folders could not be read",
-                          systemImage: "exclamationmark.triangle")
+                    Label(Wording.unreadable(model.unreadableCount), systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
+                let notScanned = model.notScannedFolders()
+                if !notScanned.isEmpty && !model.hasFullDiskAccess {
+                    NotScannedNote(folders: notScanned)
+                        .layoutPriority(1)
+                }
                 Spacer(minLength: 12)
                 if model.volumeTotal > 0 {
-                    Text("\(formatBytes(model.volumeFree)) free of \(formatBytes(model.volumeTotal))")
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    // In a narrow window the free space goes first: the start screen shows it too.
+                    ViewThatFits(in: .horizontal) {
+                        Text("\(formatBytes(model.volumeFree)) free of \(formatBytes(model.volumeTotal))")
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                    .layoutPriority(-1)
                 }
             case .idle:
                 Text("Stopped. \(totals) so far")
@@ -148,10 +177,10 @@ private struct StatusBar: View {
     }
 
     private var totals: String {
-        let size = formatBytes(model.root?.size ?? 0)
-        guard let root = model.root, !root.children.isEmpty else { return "No items" }
-        let count = root.fileCount
-        return "\(size) in \(count == 1 ? "1 file" : "\(count.formatted()) files")"
+        guard let root = model.root else { return "No items" }
+        return Wording.totals(size: root.size, files: root.fileCount, isEmpty: root.children.isEmpty,
+                              used: Wording.usedSpace(rootPath: root.path, places: model.places,
+                                                      total: model.volumeTotal, free: model.volumeFree))
     }
 }
 
@@ -187,5 +216,133 @@ private struct NoticeLine: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+/// How many protected folders the scan left closed, which ones (each to scan or find in the list),
+/// and the way to let Slice measure them all.
+private struct NotScannedNote: View {
+    @Environment(ScanModel.self) private var model
+    @Environment(Browser.self) private var browser
+    let folders: [FileNode]
+    @State private var showsFolders = false
+    @State private var showsAccess = false
+    @State private var settingsFailed = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button { showsFolders = true } label: {
+                HStack(spacing: 4) {
+                    Text(Wording.notScanned(folders.count))
+                    Image(systemName: "chevron.up")
+                        .font(.caption2.weight(.semibold))
+                        .accessibilityHidden(true)
+                }
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .fixedSize()
+            .popover(isPresented: $showsFolders, arrowEdge: .top) {
+                NotScannedList(folders: folders) { showsFolders = false }
+            }
+            Button("Full Disk Access…") { showsAccess = true }
+                .controlSize(.small)
+                .fixedSize()
+                .popover(isPresented: $showsAccess, arrowEdge: .top) { access }
+        }
+    }
+
+    private var access: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Full Disk Access")
+                .font(.headline)
+            Text("Lets Slice measure every folder without asking each time.")
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                Image(systemName: "gear")
+                Text("Privacy & Security, Full Disk Access")
+            }
+            .font(.callout)
+            .foregroundStyle(settingsFailed ? .primary : .secondary)
+            HStack {
+                Button("Quit and Reopen") { browser.quitAndReopen() }
+                Spacer()
+                Button("Open System Settings") { settingsFailed = !model.openFullDiskAccessSettings() }
+                    .buttonStyle(.borderedProminent)
+            }
+            .padding(.top, 4)
+        }
+        .padding(16)
+        .frame(width: 340)
+    }
+}
+
+/// The folders the scan left closed: each one's name and where it is, a Scan button, and a click on the
+/// name finds it in the list.
+private struct NotScannedList: View {
+    @Environment(ScanModel.self) private var model
+    @Environment(Browser.self) private var browser
+    let folders: [FileNode]
+    let close: () -> Void
+
+    var body: some View {
+        let rootTitle = Wording.windowTitle(rootName: model.root?.name, places: model.places)
+        ScrollView {
+            VStack(spacing: 0) {
+                ForEach(folders) { node in
+                    let measuring = model.isMeasuring(node)
+                    HStack(spacing: 8) {
+                        Button {
+                            browser.select(node)
+                            close()
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "folder")
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 18)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(node.name)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Text(Wording.location(of: node, rootTitle: rootTitle))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.head)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 5)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(RowButtonStyle())
+                        .accessibilityLabel("\(node.name), in \(Wording.location(of: node, rootTitle: rootTitle))")
+                        .help(node.path)
+                        if measuring {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.mini)
+                                Text(Wording.RowSize.scanning.text)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .font(.callout)
+                        } else {
+                            Button("Scan") { browser.scanFolder(node) }
+                                .controlSize(.small)
+                                .disabled(!browser.canScan(node))
+                                .accessibilityLabel("Scan \(node.name)")
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                }
+            }
+            .padding(.vertical, 8)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(width: 340)
+        .frame(maxHeight: 360)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

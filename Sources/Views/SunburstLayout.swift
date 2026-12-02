@@ -99,6 +99,13 @@ enum SunburstLayout {
             .map(\.element)
     }
 
+    /// The list's order: folders not scanned yet first, by name, then the rest biggest first.
+    static func listOrder(_ nodes: [FileNode]) -> [FileNode] {
+        let closed = nodes.filter { $0.status == .notScanned }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        return closed + biggestFirst(nodes.filter { $0.status != .notScanned })
+    }
+
     /// Arcs for `base` in the center, `rings` deep.
     ///
     /// With `detail` (a folder somewhere below `base`), the arcs inside `detail` are laid out as finely
@@ -145,6 +152,8 @@ enum SunburstLayout {
                 let fraction = span * Double(child.size) / Double(total)
                 let onPath = path.contains(ObjectIdentifier(child))
                 if onlyPath && !onPath { continue }
+                // Its size is unknown, so it has no slice and does not count as a smaller item either.
+                if child.status == .notScanned { continue }
                 guard fraction >= threshold || onPath else {
                     smallSize += child.size
                     smallCount += 1
@@ -217,10 +226,11 @@ enum SunburstLayout {
     }
 
     /// The arc that shows `node`: its own, else the "smaller items" arc it was merged into,
-    /// else the nearest folder above it that is drawn.
+    /// else the nearest folder above it that is drawn. A folder the scan left closed is never merged.
     static func markedArc(for node: FileNode, in arcs: [SunArc]) -> SunArc? {
         if let own = arcs.first(where: { $0.node === node }) { return own }
-        if let parent = node.parent, let merged = arcs.first(where: { $0.node == nil && $0.owner === parent }) {
+        if node.status != .notScanned, let parent = node.parent,
+           let merged = arcs.first(where: { $0.node == nil && $0.owner === parent }) {
             return merged
         }
         var up = node.parent

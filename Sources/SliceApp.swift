@@ -27,11 +27,14 @@ struct SliceCommands: Commands {
                 .keyboardShortcut("o")
             Button("Scan Again") { browser.scanAgain() }
                 .keyboardShortcut("r")
-                .disabled(model.root == nil || model.state == .scanning)
+                .disabled(model.root == nil || model.state == .scanning || browser.showsStart)
             Button("Stop") { model.cancel() }
                 .keyboardShortcut(".")
                 .disabled(model.state != .scanning)
             Divider()
+            // The same as the Scan button on the selected row.
+            Button("Scan Folder") { if let node = browser.target { browser.scanFolder(node) } }
+                .disabled(browser.target.map { !browser.canScan($0) } ?? true)
             Button("Show in Finder") { if let node = browser.target { browser.reveal(node) } }
                 .disabled(browser.target == nil)
             Button("Move to Trash") { if let node = browser.target { browser.trash(node) } }
@@ -50,37 +53,34 @@ struct SliceCommands: Commands {
             Button("Go Up") { browser.goUp() }
                 .keyboardShortcut(.upArrow)
                 .disabled(!browser.canGoUp)
+            Button("Back") { browser.goToStart() }
+                .keyboardShortcut("[")
+                .disabled(browser.showsStart)
             Divider()
         }
     }
 }
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
-    let model = ScanModel()
+    let model = ScanModel(traceOpens: LaunchRules.traceOpens(arguments: CommandLine.arguments,
+                                                             environment: ProcessInfo.processInfo.environment))
     lazy var browser = Browser(model: model)
     /// A folder given with `--scan <path>`. When set, nothing else is scanned.
-    private let scanArgument = AppDelegate.scanPath(in: CommandLine.arguments)
-    private var openedFolder = false
-
-    /// The path after `--scan`, if any.
-    static func scanPath(in arguments: [String]) -> String? {
-        guard let i = arguments.firstIndex(of: "--scan"), i + 1 < arguments.count else { return nil }
-        return arguments[i + 1]
-    }
+    private let scanArgument = LaunchRules.scanPath(in: CommandLine.arguments)
 
     /// A folder opened on the app: `open -a Slice <folder>` or dropped on the Dock icon.
     /// Arrives before applicationDidFinishLaunching when it is what launched the app.
     func application(_ application: NSApplication, open urls: [URL]) {
         guard scanArgument == nil, let folder = urls.last else { return }
-        openedFolder = true
         model.scan(folder)
     }
 
+    /// Nothing is scanned at launch unless a folder was given; otherwise the window shows where to start.
     func applicationDidFinishLaunching(_ notification: Notification) {
+        model.checkFullDiskAccess()
+        model.refreshPlaces()
         if let path = scanArgument {
             model.scan(URL(fileURLWithPath: (path as NSString).expandingTildeInPath))
-        } else if !openedFolder {
-            model.scan(FileManager.default.homeDirectoryForCurrentUser)
         }
     }
 
