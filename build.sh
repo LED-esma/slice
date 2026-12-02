@@ -6,7 +6,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 xcodegen generate --quiet
-SIGN=(CODE_SIGN_IDENTITY="Developer ID Application" CODE_SIGN_STYLE=Manual)
+# --timestamp: Apple refuses to notarize a signature without a secure timestamp.
+SIGN=(CODE_SIGN_IDENTITY="Developer ID Application" CODE_SIGN_STYLE=Manual OTHER_CODE_SIGN_FLAGS=--timestamp)
 if ! security find-identity -v -p codesigning 2>/dev/null | grep -q "Developer ID Application"; then
   echo "No Developer ID certificate here: signing ad hoc."
   SIGN=(CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=)
