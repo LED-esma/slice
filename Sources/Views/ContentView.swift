@@ -1,13 +1,17 @@
 import SwiftUI
 
-/// The Slice window: the ring chart and its path bar on the left, the list on the right, the status line below.
+/// The Slice window: the start screen, or the ring chart and its path bar on the left, the list on the right,
+/// the status line below.
 struct ContentView: View {
     @Environment(ScanModel.self) private var model
     @Environment(Browser.self) private var browser
+    @State private var dropping = false
 
     var body: some View {
         Group {
-            if let root = model.root, model.state == .done, root.children.isEmpty {
+            if browser.showsStart {
+                StartScreen()
+            } else if let root = model.root, model.state == .done, root.children.isEmpty {
                 EmptyFolder(name: root.name)
             } else if model.root != nil {
                 VStack(spacing: 0) {
@@ -32,12 +36,29 @@ struct ContentView: View {
         }
         .frame(minWidth: 760, minHeight: 480)
         .background(.background)
-        .navigationTitle(model.root?.name ?? "Slice")
+        .navigationTitle(browser.showsStart ? "Slice" : model.root?.name ?? "Slice")
         .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button("Choose Folder", systemImage: "folder") { browser.chooseFolder() }
-                Button("Scan Again", systemImage: "arrow.clockwise") { browser.scanAgain() }
-                    .disabled(model.root == nil || model.state == .scanning)
+            // The start screen has its own way to choose, so it shows no toolbar buttons.
+            if !browser.showsStart {
+                ToolbarItem(placement: .navigation) {
+                    Button("Back", systemImage: "chevron.backward") { browser.goToStart() }
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button("Choose Folder", systemImage: "folder") { browser.chooseFolder() }
+                    Button("Scan Again", systemImage: "arrow.clockwise") { browser.scanAgain() }
+                        .disabled(model.root == nil || model.state == .scanning)
+                }
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            browser.scanDropped(urls)
+        } isTargeted: { dropping = $0 }
+        .overlay {
+            if dropping {
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(Color.accentColor, lineWidth: 3)
+                    .padding(4)
+                    .allowsHitTesting(false)
             }
         }
     }
@@ -123,17 +144,24 @@ private struct StatusBar: View {
             case .done:
                 Text(totals)
                 if model.unreadableCount > 0 {
-                    Label(model.unreadableCount == 1 ? "1 folder could not be read"
-                          : "\(model.unreadableCount.formatted()) folders could not be read",
-                          systemImage: "exclamationmark.triangle")
+                    Label(Wording.unreadable(model.unreadableCount), systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
+                if model.notScannedCount > 0 && !model.hasFullDiskAccess {
+                    NotScannedNote(count: model.notScannedCount)
+                        .layoutPriority(1)
+                }
                 Spacer(minLength: 12)
                 if model.volumeTotal > 0 {
-                    Text("\(formatBytes(model.volumeFree)) free of \(formatBytes(model.volumeTotal))")
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    // In a narrow window the free space goes first: the start screen shows it too.
+                    ViewThatFits(in: .horizontal) {
+                        Text("\(formatBytes(model.volumeFree)) free of \(formatBytes(model.volumeTotal))")
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                    .layoutPriority(-1)
                 }
             case .idle:
                 Text("Stopped. \(totals) so far")
@@ -187,5 +215,51 @@ private struct NoticeLine: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+/// How many protected folders the scan left closed, and the way to let Slice measure them all.
+private struct NotScannedNote: View {
+    @Environment(ScanModel.self) private var model
+    @Environment(Browser.self) private var browser
+    let count: Int
+    @State private var showsAccess = false
+    @State private var settingsFailed = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(Wording.notScanned(count))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+            Button("Full Disk Access…") { showsAccess = true }
+                .controlSize(.small)
+                .fixedSize()
+                .popover(isPresented: $showsAccess, arrowEdge: .top) { access }
+        }
+    }
+
+    private var access: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Full Disk Access")
+                .font(.headline)
+            Text("Lets Slice measure every folder without asking each time.")
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                Image(systemName: "gear")
+                Text("Privacy & Security, Full Disk Access")
+            }
+            .font(.callout)
+            .foregroundStyle(settingsFailed ? .primary : .secondary)
+            HStack {
+                Button("Quit and Reopen") { browser.quitAndReopen() }
+                Spacer()
+                Button("Open System Settings") { settingsFailed = !model.openFullDiskAccessSettings() }
+                    .buttonStyle(.borderedProminent)
+            }
+            .padding(.top, 4)
+        }
+        .padding(16)
+        .frame(width: 340)
     }
 }

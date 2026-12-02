@@ -1,0 +1,97 @@
+import XCTest
+
+/// The window's own logic: what a row says, how full a disk reads, when the start screen shows,
+/// and what a folder the scan left closed may do.
+final class WindowLogicTests: XCTestCase {
+    private func folder(_ name: String, _ status: FileNode.Status = .scanned, size: Int64 = 0) -> FileNode {
+        let node = FileNode(name: name, isDirectory: true, size: size)
+        node.mark(status)
+        return node
+    }
+
+    // MARK: Words
+
+    func testARowSaysWhatIsKnownAboutItsSize() {
+        XCTAssertEqual(Wording.rowSize(of: folder("Desktop", .notScanned), measuring: false).text, "Not scanned")
+        XCTAssertEqual(Wording.rowSize(of: folder("Desktop", .notScanned), measuring: true).text, "Scanning")
+        XCTAssertEqual(Wording.rowSize(of: folder("Mail", .unreadable), measuring: false).text, "No access")
+        XCTAssertEqual(Wording.rowSize(of: folder("Empty"), measuring: false).text, "Empty")
+        XCTAssertEqual(Wording.rowSize(of: folder("Music", size: 2_000_000), measuring: false), .size("2 MB"))
+        XCTAssertEqual(Wording.rowSize(of: folder("Music", size: 0), measuring: true), .counting("0 bytes"),
+                       "a folder still being counted shows its running size, never Empty")
+    }
+
+    func testADiskBarShowsTheUsedShareAndSaysUsedAndFree() {
+        let half = Wording.capacity(total: 500_000_000_000, free: 250_000_000_000)
+        XCTAssertEqual(half?.used ?? -1, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(half?.text, "250 GB used, 250 GB free")
+        XCTAssertNil(Wording.capacity(total: nil, free: nil), "the home folder has no bar")
+        XCTAssertNil(Wording.capacity(total: 0, free: 0), "a disk that reports no size has no bar")
+        XCTAssertEqual(Wording.capacity(total: 100, free: 150)?.used, 0, "more free than total reads as empty")
+        XCTAssertEqual(Wording.capacity(total: 100, free: -5)?.used, 1, "negative free space reads as full")
+    }
+
+    func testCountsReadAsPlainWords() {
+        XCTAssertEqual(Wording.notScanned(1), "1 folder not scanned")
+        XCTAssertEqual(Wording.notScanned(3), "3 folders not scanned")
+        XCTAssertEqual(Wording.unreadable(1), "1 folder could not be read")
+        XCTAssertEqual(Wording.unreadable(1200), "1,200 folders could not be read")
+    }
+
+    func testEachPlaceHasItsOwnIcon() {
+        XCTAssertEqual(Wording.symbol(for: .startupDisk), "internaldrive")
+        XCTAssertEqual(Wording.symbol(for: .homeFolder), "house")
+        XCTAssertEqual(Wording.symbol(for: .volume), "externaldrive")
+    }
+
+    // MARK: Chart
+
+    func testAFolderLeftClosedHasNoSliceAndIsNotASmallerItem() {
+        let closed = folder("Desktop", .notScanned)
+        let base = FileNode(root: URL(fileURLWithPath: "/tmp/root"))
+        base.setChildren([FileNode(name: "big", isDirectory: false, size: 10_000)]
+                         + (0..<40).map { FileNode(name: "tiny\($0)", isDirectory: false, size: 1) } + [closed])
+        base.finish()
+        let arcs = SunburstLayout.arcs(base: base)
+        XCTAssertNil(arcs.first { $0.node === closed })
+        XCTAssertEqual(arcs.first { $0.kind == .smaller }?.count, 40, "the closed folder is not counted as a smaller item")
+        XCTAssertNil(SunburstLayout.markedArc(for: closed, in: arcs), "selecting it outlines nothing in the chart")
+    }
+
+    // MARK: Browser
+
+    @MainActor func testTheStartScreenShowsUntilAScanAndAfterBack() {
+        let model = ScanModel(protected: ProtectedFolders.none, fullDiskAccessProbe: { false })
+        let browser = Browser(model: model)
+        XCTAssertTrue(browser.showsStart, "nothing scanned yet")
+        browser.scan(URL(fileURLWithPath: "/var/empty"))
+        XCTAssertFalse(browser.showsStart)
+        XCTAssertNotNil(browser.focus)
+        browser.goToStart()
+        XCTAssertTrue(browser.showsStart)
+        XCTAssertNil(browser.focus, "the menus have nothing to act on from the start screen")
+        XCTAssertNotEqual(model.state, .scanning, "Back stops a running scan")
+        browser.scan(URL(fileURLWithPath: "/var/empty"))
+        XCTAssertFalse(browser.showsStart, "picking something leaves the start screen")
+        browser.goToStart()
+        model.scan(URL(fileURLWithPath: "/var/empty"))
+        XCTAssertFalse(browser.showsStart, "a folder opened on the app from outside the window shows too")
+    }
+
+    @MainActor func testAFolderLeftClosedCanBeShownButNotTrashedOrOpened() {
+        let model = ScanModel(protected: ProtectedFolders.none, fullDiskAccessProbe: { false })
+        let browser = Browser(model: model)
+        browser.scan(URL(fileURLWithPath: "/var/empty"))
+        let closed = folder("Desktop", .notScanned)
+        let locked = folder("Mail", .unreadable)
+        let open = folder("Music", size: 10)
+        open.setChildren([FileNode(name: "a", isDirectory: false, size: 10)])
+        model.root?.setChildren([open, closed, locked])
+        XCTAssertFalse(browser.canTrash(closed), "Move to Trash is off for a folder left closed")
+        XCTAssertFalse(browser.canZoom(into: closed))
+        XCTAssertFalse(browser.isMeasuring(closed), "a closed folder is not taken for one being counted")
+        XCTAssertFalse(browser.canZoom(into: locked), "nothing to see inside a folder that could not be read")
+        XCTAssertTrue(browser.canTrash(locked))
+        XCTAssertTrue(browser.canZoom(into: open))
+    }
+}

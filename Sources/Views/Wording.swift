@@ -1,0 +1,81 @@
+import Foundation
+
+/// The words the window uses for sizes, folders and places. Kept free of SwiftUI so tests can read them.
+enum Wording {
+    /// What a list row shows where its size would be.
+    enum RowSize: Equatable {
+        /// A measured size, or "Empty".
+        case size(String)
+        /// A running size while the scan is still counting this folder.
+        case counting(String)
+        /// A folder the scan left closed, being scanned now because the user asked.
+        case scanning
+        /// A folder the scan left closed. Its size is unknown.
+        case notScanned
+        /// A folder macOS would not let Slice open.
+        case noAccess
+
+        var text: String {
+            switch self {
+            case .size(let text), .counting(let text): text
+            case .scanning: "Scanning"
+            case .notScanned: "Not scanned"
+            case .noAccess: "No access"
+            }
+        }
+    }
+
+    /// What a row shows for `node`. `measuring` is true while its size is still being counted.
+    static func rowSize(of node: FileNode, measuring: Bool) -> RowSize {
+        switch node.status {
+        case .notScanned: measuring ? .scanning : .notScanned
+        case .unreadable: measuring ? .scanning : .noAccess
+        case .scanned: measuring ? .counting(formatBytes(node.size)) : .size(sizeText(node.size))
+        }
+    }
+
+    /// How full a disk is: the used share for its bar, and the same in words.
+    struct Capacity: Equatable {
+        let used: Double
+        let text: String
+    }
+
+    /// Nil when the disk did not say how big it is (the home folder, or a volume that reports nothing).
+    static func capacity(total: Int64?, free: Int64?) -> Capacity? {
+        guard let total, let free, total > 0 else { return nil }
+        let left = min(max(free, 0), total)
+        let used = total - left
+        return Capacity(used: Double(used) / Double(total),
+                        text: "\(formatBytes(used)) used, \(formatBytes(left)) free")
+    }
+
+    static func notScanned(_ count: Int) -> String {
+        count == 1 ? "1 folder not scanned" : "\(count.formatted()) folders not scanned"
+    }
+
+    static func unreadable(_ count: Int) -> String {
+        count == 1 ? "1 folder could not be read" : "\(count.formatted()) folders could not be read"
+    }
+
+    /// The SF Symbol for a place on the start screen.
+    static func symbol(for kind: Place.Kind) -> String {
+        switch kind {
+        case .startupDisk: "internaldrive"
+        case .homeFolder: "house"
+        case .volume: "externaldrive"
+        }
+    }
+}
+
+/// Bytes in the same units Finder uses, always as a number ("0 KB", never "Zero KB").
+func formatBytes(_ count: Int64) -> String {
+    let formatter = ByteCountFormatter()
+    formatter.countStyle = .file
+    formatter.allowsNonnumericFormatting = false
+    return formatter.string(fromByteCount: count)
+}
+
+/// An item's size as it reads next to its name: "Empty" when it holds nothing.
+func sizeText(_ count: Int64) -> String {
+    count == 0 ? "Empty" : formatBytes(count)
+}

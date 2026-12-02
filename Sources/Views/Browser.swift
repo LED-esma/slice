@@ -64,10 +64,22 @@ import Observation
         }
     }
 
+    /// Set by Back: the tree it left (nil after a failed scan). The start screen shows until a new scan replaces it.
+    private var leftScan: LeftScan?
+    private struct LeftScan: Equatable { let root: ObjectIdentifier? }
+
     init(model: ScanModel) { self.model = model }
 
+    /// Whether the window shows the start screen: nothing scanned yet, or Back was pressed.
+    var showsStart: Bool {
+        if let leftScan { return leftScan.root == model.root.map(ObjectIdentifier.init) }
+        return model.root == nil && model.state == .idle
+    }
+
     /// The folder in the center: the zoomed folder while it belongs to the current scan, else the root.
+    /// Nothing while the start screen shows, so the menus have nothing to act on.
     var focus: FileNode? {
+        if showsStart { return nil }
         if let focusNode, let root = model.root, focusNode.topmost === root { return focusNode }
         if kept != nil, let found = keptPlaces().focus { return found }
         return model.root
@@ -107,9 +119,13 @@ import Observation
     /// The chart always marks it and names it in the middle.
     var target: FileNode? { SunburstLayout.target(selected: selected, focus: focus) }
 
-    /// A top-level folder whose size is still being counted.
+    /// A folder whose size is still being counted: one scanned on request, or a top-level folder the scan
+    /// has not finished.
+    /// Limit: the model keeps its list of unfinished folders to itself, so a finished empty top-level folder
+    /// also counts here until the scan ends. Upgrade if the model ever exposes that list.
     func isMeasuring(_ node: FileNode) -> Bool {
-        model.state == .scanning && node.isDirectory && node.children.isEmpty
+        if model.isMeasuring(node) { return true }
+        return model.state == .scanning && node.isDirectory && node.status == .scanned && node.children.isEmpty
             && node.parent != nil && node.parent === model.root
     }
 
@@ -165,7 +181,7 @@ import Observation
     // MARK: Moving around
 
     func canZoom(into node: FileNode) -> Bool {
-        node.isDirectory && node !== focus && !isMeasuring(node)
+        node.isDirectory && node.status == .scanned && node !== focus && !isMeasuring(node)
             && SunburstLayout.generations(from: model.root ?? node, to: node) != nil
     }
 
@@ -197,8 +213,23 @@ import Observation
         model.reveal(node)
     }
 
+    /// A folder the scan left closed can't go: its size is unknown.
     func canTrash(_ node: FileNode) -> Bool {
-        node !== model.root && node.topmost === model.root && !isMeasuring(node)
+        node !== model.root && node.topmost === model.root && node.status != .notScanned && !isMeasuring(node)
+    }
+
+    /// Whether `node` is a folder the scan left closed that can be scanned now.
+    func canScan(_ node: FileNode) -> Bool {
+        node.status == .notScanned && model.state != .scanning && !model.isMeasuring(node)
+    }
+
+    /// Scans a folder the scan left closed, because the user asked. macOS may ask about it now.
+    func scanFolder(_ node: FileNode) {
+        do {
+            try model.scanDeferred(node)
+        } catch {
+            show(.failed((error as? SliceError)?.message ?? error.localizedDescription), for: .seconds(8))
+        }
     }
 
     func trash(_ node: FileNode) {
@@ -237,14 +268,52 @@ import Observation
     /// Scans the same folder again, staying zoomed where you were with the same item selected
     /// once the new tree has them; otherwise the scanned folder is shown.
     func scanAgain() {
-        guard let url = model.root?.url else { return }
+        guard !showsStart, let url = model.root?.url else { return }
         let place = (focus: focus.flatMap { $0 === model.root ? nil : $0.path }, selected: selected?.path)
         scan(url)
         kept = place
     }
 
-    private func scan(_ url: URL) {
+    /// Scans a folder dropped on the window. Returns false for anything else, so the drag springs back.
+    func scanDropped(_ urls: [URL]) -> Bool {
+        guard let url = urls.first, url.isFileURL,
+              (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { return false }
+        scan(url)
+        return true
+    }
+
+    /// Stops any scan and shows the start screen.
+    func goToStart() {
+        model.cancel()
         dismissNotice()
+        leftScan = LeftScan(root: model.root.map(ObjectIdentifier.init))
+        kept = nil
+        keptCache = nil
+        selected = nil
+        hovered = nil
+        rowUnderPointer = nil
+        marks = [:]
+        focusNode = nil
+    }
+
+    /// Full Disk Access takes effect only in a new copy of the app, so this opens one and quits this one.
+    func quitAndReopen() {
+        let options = NSWorkspace.OpenConfiguration()
+        options.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: options) { _, error in
+            Task { @MainActor [weak self] in
+                if let error {
+                    self?.show(.failed("Couldn't reopen Slice. \(error.localizedDescription)"), for: .seconds(8))
+                } else {
+                    NSApp.terminate(nil)
+                }
+            }
+        }
+    }
+
+    func scan(_ url: URL) {
+        dismissNotice()
+        leftScan = nil
         kept = nil
         keptCache = nil
         selected = nil
