@@ -67,6 +67,7 @@ targets:
       - path: Sources/Services
       - path: Sources/Views/SunburstLayout.swift
       - path: Sources/Views/Browser.swift
+      - path: Sources/Views/Wording.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.forbi.SliceTests

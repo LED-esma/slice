@@ -370,7 +370,7 @@ private struct CenterLabel: View {
                 .font(.headline)
                 .lineLimit(2)
                 .truncationMode(.middle)
-            Text(model.state == .scanning ? formatBytes(size) : sizeText(size))
+            Text(sizeLine)
                 .font(.system(.title2, design: .rounded).weight(.semibold))
                 .monospacedDigit()
             if let detail {
@@ -394,6 +394,14 @@ private struct CenterLabel: View {
         }
     }
 
+    /// A selected folder the scan left closed has no size to show, so it says so.
+    private var sizeLine: String {
+        if case .node(let node) = shown, node.status != .scanned {
+            return Wording.rowSize(of: node, measuring: browser.isMeasuring(node)).text
+        }
+        return model.state == .scanning ? formatBytes(size) : sizeText(size)
+    }
+
     private var size: Int64 {
         switch shown {
         case .node(let node): node.size
@@ -415,18 +423,6 @@ private struct CenterLabel: View {
     }
 }
 
-/// Bytes in the same units Finder uses, always as a number ("0 KB", never "Zero KB").
-func formatBytes(_ count: Int64) -> String {
-    let formatter = ByteCountFormatter()
-    formatter.countStyle = .file
-    formatter.allowsNonnumericFormatting = false
-    return formatter.string(fromByteCount: count)
-}
-
-/// An item's size as it reads next to its name: "Empty" when it holds nothing.
-func sizeText(_ count: Int64) -> String {
-    count == 0 ? "Empty" : formatBytes(count)
-}
 
 /// Catches a right-click (or Control-click) on the chart, so its menu is built for what is drawn under the
 /// pointer at that moment. Every other click and all hovering pass through to the chart.

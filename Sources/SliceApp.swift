@@ -27,7 +27,7 @@ struct SliceCommands: Commands {
                 .keyboardShortcut("o")
             Button("Scan Again") { browser.scanAgain() }
                 .keyboardShortcut("r")
-                .disabled(model.root == nil || model.state == .scanning)
+                .disabled(model.root == nil || model.state == .scanning || browser.showsStart)
             Button("Stop") { model.cancel() }
                 .keyboardShortcut(".")
                 .disabled(model.state != .scanning)
@@ -50,6 +50,9 @@ struct SliceCommands: Commands {
             Button("Go Up") { browser.goUp() }
                 .keyboardShortcut(.upArrow)
                 .disabled(!browser.canGoUp)
+            Button("Back") { browser.goToStart() }
+                .keyboardShortcut("[")
+                .disabled(browser.showsStart)
             Divider()
         }
     }
