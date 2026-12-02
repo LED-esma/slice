@@ -222,6 +222,18 @@ final class SunburstLayoutTests: XCTestCase {
         XCTAssertEqual(hues(SunburstLayout.arcs(base: grown, colors: colors)), before)
     }
 
+    func testColorsSurviveTheSameRootAndClearForADifferentOne() {
+        let colors = ColorBook()
+        colors.startSession(root: "/a")
+        let base = root(folders([500, 300, 200]))
+        let first = hues(SunburstLayout.arcs(base: base, colors: colors))
+        colors.startSession(root: "/a")
+        let reordered = root([folder("f2", [file("x", 900)]), folder("f0", [file("x", 5)]), folder("f1", [file("x", 3)])])
+        XCTAssertEqual(hues(SunburstLayout.arcs(base: reordered, colors: colors)), first, "same root keeps colors")
+        colors.startSession(root: "/b")
+        XCTAssertNotEqual(hues(SunburstLayout.arcs(base: reordered, colors: colors)), first, "a different root starts over")
+    }
+
     func testTheSameFolderScannedAgainGetsTheSameColors() {
         let colors = ColorBook()
         let first = hues(SunburstLayout.arcs(base: root(folders([500, 300, 200, 100, 80])), colors: colors))
@@ -288,8 +300,11 @@ final class SunburstLayoutTests: XCTestCase {
     // MARK: The window around the chart
 
     @MainActor func testHoverCountsOnlyWhileTheWindowIsKey() {
-        let browser = Browser(model: ScanModel())
+        let model = ScanModel()
+        model.scan(URL(fileURLWithPath: "/var/empty"))
+        let browser = Browser(model: model)
         let row = file("row", 10)
+        model.root?.setChildren([row])
         browser.pointer(inRow: row, inside: true)
         XCTAssertNil(browser.hovered, "a background window does not follow the pointer")
         browser.windowIsKey = true
@@ -299,6 +314,11 @@ final class SunburstLayoutTests: XCTestCase {
         browser.pointer(inRow: row, inside: false)
         browser.windowIsKey = true
         XCTAssertNil(browser.hovered, "the pointer left while the window was in the background")
+        browser.pointer(inRow: row, inside: true)
+        browser.windowIsKey = false
+        model.root?.setChildren([])
+        browser.windowIsKey = true
+        XCTAssertNil(browser.hovered, "a row trashed while the window was in the background is not hovered")
     }
 
     @MainActor func testAFolderIsFoundAgainByPathInANewTree() {

@@ -58,6 +58,8 @@ import Observation
     @ObservationIgnored var windowIsKey = false {
         didSet {
             guard windowIsKey != oldValue else { return }
+            // The row may have been trashed while the window was not key.
+            if let row = rowUnderPointer, focus?.children.contains(where: { $0 === row }) != true { rowUnderPointer = nil }
             hovered = windowIsKey ? rowUnderPointer.map(Hover.node) : nil
         }
     }
@@ -74,10 +76,10 @@ import Observation
     /// The kept folder and selection in the current tree, looked up once per change of tree.
     private func keptPlaces() -> (focus: FileNode?, selected: FileNode?) {
         guard let kept, let root = model.root else { return (nil, nil) }
-        let key: [AnyHashable] = [ObjectIdentifier(root), model.revision]
+        let scanning = model.state == .scanning
+        let key: [AnyHashable] = [ObjectIdentifier(root), model.revision, scanning]
         if let keptCache, keptCache.key == key { return (keptCache.focus, keptCache.selected) }
         // While the scan runs, stay as deep along the kept path as the new tree already reaches.
-        let scanning = model.state == .scanning
         let found = (focus: kept.focus.flatMap { Browser.node(at: $0, in: root, orDeepestFound: scanning) },
                      selected: kept.selected.flatMap { Browser.node(at: $0, in: root) })
         keptCache = (key, found.focus, found.selected)
@@ -119,6 +121,8 @@ import Observation
 
     private func layout() -> (arcs: [SunArc], tones: [ObjectIdentifier: Tone]) {
         guard let focus else { return ([], [:]) }
+        // Colors last for one scanned folder: Scan Again keeps them, another folder starts over.
+        if let root = model.root { colors.startSession(root: root.path) }
         let key: [AnyHashable] = [ObjectIdentifier(focus), model.revision, model.state == .scanning]
         if let cache, cache.key == key { return (cache.arcs, cache.tones) }
         let arcs = SunburstLayout.arcs(base: focus, isMeasuring: isMeasuring, colors: colors,
@@ -131,7 +135,6 @@ import Observation
         return (arcs, tones)
     }
 
-    /// The hover flag for one list row.
     /// The pointer went into or out of a list row.
     func pointer(inRow node: FileNode, inside: Bool) {
         if inside {
@@ -149,6 +152,7 @@ import Observation
                             remember: model.state != .scanning)
     }
 
+    /// The hover flag for one list row.
     func hoverMark(for node: FileNode) -> HoverMark {
         let id = ObjectIdentifier(node)
         if let mark = marks[id] { return mark }

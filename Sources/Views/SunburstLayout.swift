@@ -243,6 +243,14 @@ final class ColorBook {
 
     /// Slot in `hues` per item name, per folder path.
     private var slots: [String: [String: Int]] = [:]
+    private var sessionRoot: String?
+
+    /// Forgets every color when the scanned folder is a different one than last time.
+    func startSession(root: String) {
+        guard root != sessionRoot else { return }
+        sessionRoot = root
+        slots = [:]
+    }
 
     func dealer(for folder: String, remember: Bool) -> Dealer {
         Dealer(book: self, folder: folder, remember: remember, known: slots[folder] ?? [:])

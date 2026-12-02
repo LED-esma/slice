@@ -472,7 +472,7 @@ private struct KeyWindowWatcher: NSViewRepresentable {
             super.viewDidMoveToWindow()
             observers.forEach(NotificationCenter.default.removeObserver)
             observers = []
-            guard let window else { return }
+            guard let window else { changed?(false, nil); return }
             for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
                 observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) {
                     [weak self] _ in MainActor.assumeIsolated { self?.report() }
