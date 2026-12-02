@@ -1,0 +1,72 @@
+name: Slice
+options:
+  bundleIdPrefix: com.forbi
+  deploymentTarget:
+    macOS: "15.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    DEVELOPMENT_TEAM: "7MX978TCBY"
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_HARDENED_RUNTIME: YES
+
+targets:
+  Slice:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources
+      - path: Resources
+        excludes:
+          - Info.plist
+    info:
+      path: Resources/Info.plist
+      properties:
+        CFBundleDisplayName: Slice
+        CFBundleName: Slice
+        LSApplicationCategoryType: public.app-category.utilities
+        NSHumanReadableCopyright: ""
+        LSMinimumSystemVersion: "15.0"
+        # Lets a folder be opened on the app (open -a, Dock drop) without becoming the default for folders.
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Folder
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: None
+            LSItemContentTypes:
+              - public.folder
+        NSDesktopFolderUsageDescription: Slice reads this folder to measure how much space it uses.
+        NSDocumentsFolderUsageDescription: Slice reads this folder to measure how much space it uses.
+        NSDownloadsFolderUsageDescription: Slice reads this folder to measure how much space it uses.
+        NSRemovableVolumesUsageDescription: Slice reads this folder to measure how much space it uses.
+        NSNetworkVolumesUsageDescription: Slice reads this folder to measure how much space it uses.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.forbi.Slice
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_ENTITLEMENTS: ""
+    scheme:
+      testTargets:
+        - SliceTests
+
+  # The engine sources are compiled straight into the tests, so running tests never launches the app
+  # (which would start a scan of the home folder).
+  SliceTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests
+      - path: Sources/Model
+      - path: Sources/Services
+      - path: Sources/Views/SunburstLayout.swift
+      - path: Sources/Views/Browser.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.forbi.SliceTests
+        GENERATE_INFOPLIST_FILE: YES
