@@ -14,10 +14,10 @@ VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" dist/Sl
 DMG="dist/Slice-$VERSION.dmg"
 
 rm -rf build/dmg "$DMG" && mkdir -p build/dmg
+trap 'rm -rf build/dmg' EXIT
 ditto dist/Slice.app build/dmg/Slice.app
 ln -s /Applications build/dmg/Applications
 hdiutil create -quiet -volname "Slice" -srcfolder build/dmg -fs HFS+ -format UDZO "$DMG"
-rm -rf build/dmg
 # Sign by hash: this Mac can list the same certificate twice, which makes the name ambiguous.
 HASH=$(security find-identity -v -p codesigning 2>/dev/null | awk '/Developer ID Application/ {print $2; exit}')
 if [[ -z "$HASH" ]]; then
@@ -26,16 +26,15 @@ if [[ -z "$HASH" ]]; then
 fi
 codesign --sign "$HASH" --timestamp "$DMG"
 
-CHECK=$(xcrun notarytool history --keychain-profile "$PROFILE" 2>&1 || true)
-if echo "$CHECK" | grep -q "agreement"; then
-  echo "Built $DMG (signed, not notarized)."
-  echo "Apple needs you to accept the latest Developer agreement: sign in at https://developer.apple.com/account, accept it, then run tools/package.sh again."
-elif ! echo "$CHECK" | grep -qiE "error|no keychain"; then
+if CHECK=$(xcrun notarytool history --keychain-profile "$PROFILE" 2>&1); then
   echo "Notarizing (a few minutes)..."
   xcrun notarytool submit "$DMG" --keychain-profile "$PROFILE" --wait
   xcrun stapler staple "$DMG"
   spctl --assess --type open --context context:primary-signature -v "$DMG"
   echo "Ready to share: $DMG"
+elif echo "$CHECK" | grep -q "agreement"; then
+  echo "Built $DMG (signed, not notarized)."
+  echo "Apple needs you to accept the latest Developer agreement: sign in at https://developer.apple.com/account, accept it, then run tools/package.sh again."
 else
   echo "Built $DMG (signed, not notarized)."
   echo "To notarize, run once:  xcrun notarytool store-credentials $PROFILE --apple-id <your Apple ID> --team-id $TEAM"
