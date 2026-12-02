@@ -38,16 +38,32 @@ struct Tone: Equatable {
 
     static func neutral(_ level: Int) -> Tone { Tone(hue: 0, level: level, neutral: true) }
 
-    /// Red, green and blue from 0 to 1. Each ring out gets lighter and softer.
+    /// Red, green and blue from 0 to 1. Each ring out gets lighter and softer, but never so light
+    /// that it fades into the window: in light mode the brightest a ring may get is capped, so even
+    /// the outer ring and the gray arcs stay about 1.7:1 against white.
     func rgb(dark: Bool) -> (red: Double, green: Double, blue: Double) {
         let l = Double(min(max(level, 0), 6))
         if neutral {
-            let gray = dark ? 0.36 + 0.03 * l : 0.80 + 0.025 * l
+            let gray = dark ? 0.38 + 0.035 * l : 0.68 + 0.02 * l
             return (gray, gray, gray)
         }
-        let saturation = dark ? 0.62 * pow(0.80, l) : 0.58 * pow(0.76, l)
-        let brightness = dark ? min(0.74 + 0.04 * l, 0.92) : min(0.84 + 0.035 * l, 0.98)
-        return Tone.hsb(hue, saturation, brightness)
+        let saturation = dark ? 0.62 * pow(0.82, l) : 0.60 * pow(0.84, l)
+        let brightness = dark ? min(0.74 + 0.04 * l, 0.92) : min(0.84 + 0.03 * l, 0.97)
+        let color = Tone.hsb(hue, saturation, brightness)
+        guard !dark else { return color }
+        return Tone.capLuminance(color, at: 0.34 + 0.06 * l)
+    }
+
+    /// `color` darkened, keeping its hue, until its relative luminance is at most `cap`.
+    static func capLuminance(_ color: (red: Double, green: Double, blue: Double), at cap: Double)
+        -> (red: Double, green: Double, blue: Double) {
+        func linear(_ c: Double) -> Double { c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        func encoded(_ c: Double) -> Double { c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055 }
+        let (r, g, b) = (linear(color.red), linear(color.green), linear(color.blue))
+        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        guard luminance > cap else { return color }
+        let k = cap / luminance
+        return (encoded(r * k), encoded(g * k), encoded(b * k))
     }
 
     static func hsb(_ h: Double, _ s: Double, _ v: Double) -> (red: Double, green: Double, blue: Double) {
@@ -83,18 +99,17 @@ enum SunburstLayout {
             .map(\.element)
     }
 
-    /// The hue of the `index`th folder around the center, spread by the golden angle so neighbors differ.
-    static func hue(_ index: Int) -> Double {
-        (0.6 + Double(index) * 0.381966).truncatingRemainder(dividingBy: 1)
-    }
-
     /// Arcs for `base` in the center, `rings` deep.
     ///
     /// With `detail` (a folder somewhere below `base`), the arcs inside `detail` are laid out as finely
     /// and as deep as they would be with `detail` in the center, and carry `detailTone`. That one list
     /// animates a zoom between the two in both directions.
+    ///
+    /// `colors` remembers each item's color; with `remember` false (while a scan runs) new items get
+    /// a color for now, and the sizes at the end of the scan decide the colors that are kept.
     static func arcs(base: FileNode, detail: FileNode? = nil,
-                     isMeasuring: (FileNode) -> Bool = { _ in false }) -> [SunArc] {
+                     isMeasuring: (FileNode) -> Bool = { _ in false },
+                     colors: ColorBook = ColorBook(), remember: Bool = true) -> [SunArc] {
         var path = Set<ObjectIdentifier>()
         var detailDepth = Int.min
         if let detail, detail !== base {
@@ -122,8 +137,9 @@ enum SunburstLayout {
 
             let threshold = minFraction * scale
             let isDetail = folder === zoomTarget
+            // Only the folder in the center and the one being zoomed to hand out colors; deeper rings inherit.
+            var dealer = depth == 0 || isDetail ? colors.dealer(for: folder.path, remember: remember) : nil
             var position = start
-            var drawn = 0
             var smallSize: Int64 = 0, smallCount = 0
             for child in biggestFirst(folder.children) {
                 let fraction = span * Double(child.size) / Double(total)
@@ -134,10 +150,13 @@ enum SunburstLayout {
                     smallCount += 1
                     continue
                 }
-                let ownHue = depth == 0 ? SunburstLayout.hue(drawn) : (hue ?? 0)
-                let childDetailHue: Double? = isDetail ? SunburstLayout.hue(drawn) : detailHue
                 let quiet = !child.isDirectory && fraction < quietFile
                 let quietInDetail = !child.isDirectory && fraction / scale < quietFile
+                // A gray item takes no color, so the colors go to the items big enough to show one.
+                var dealt: Double?
+                if dealer != nil { dealt = (isDetail ? quietInDetail : quiet) ? 0 : dealer?.hue(for: child.name) }
+                let ownHue = depth == 0 ? (dealt ?? 0) : (hue ?? 0)
+                let childDetailHue: Double? = isDetail ? dealt : detailHue
                 let tone = Tone(hue: ownHue, level: depth, neutral: quiet)
                 let detailTone = inDetail
                     ? Tone(hue: childDetailHue ?? ownHue, level: depth - detailDepth - 1, neutral: quietInDetail)
@@ -155,7 +174,6 @@ enum SunburstLayout {
                           inDetail: inDetail || entersDetail, scale: entersDetail ? fraction : scale)
                 }
                 position += fraction
-                drawn += 1
             }
             let smallFraction = span * Double(smallSize) / Double(total)
             if smallCount > 0, smallFraction >= threshold {
@@ -211,6 +229,59 @@ enum SunburstLayout {
             up = folder.parent
         }
         return nil
+    }
+}
+
+/// Which color each item has had, by path, for the whole session. An item keeps its color when
+/// siblings are trashed, put back or change order, and when the same folder is scanned again.
+final class ColorBook {
+    /// Hues far apart on the wheel, in the order they are handed out (biggest item first): blue, red,
+    /// green, orange, purple, teal, pink, gold. The closest pair, orange and gold, is 0.08 of a turn apart.
+    static let hues: [Double] = [0.60, 0.985, 0.36, 0.075, 0.76, 0.49, 0.88, 0.155]
+    /// The smallest hue distance between any two colors, as a fraction of a turn.
+    static let minimumDistance = 0.08
+
+    /// Slot in `hues` per item name, per folder path.
+    private var slots: [String: [String: Int]] = [:]
+
+    func dealer(for folder: String, remember: Bool) -> Dealer {
+        Dealer(book: self, folder: folder, remember: remember, known: slots[folder] ?? [:])
+    }
+
+    /// Hands out colors to the children of one folder, biggest first.
+    struct Dealer {
+        let book: ColorBook
+        let folder: String
+        let remember: Bool
+        /// Every name that has a color in this folder: remembered ones (even if trashed) and this pass's.
+        var known: [String: Int]
+        private var previous: Int?
+
+        init(book: ColorBook, folder: String, remember: Bool, known: [String: Int]) {
+            (self.book, self.folder, self.remember, self.known) = (book, folder, remember, known)
+        }
+
+        mutating func hue(for name: String) -> Double {
+            let slot = known[name] ?? newSlot()
+            if known[name] == nil {
+                known[name] = slot
+                if remember { book.slots[folder, default: [:]][name] = slot }
+            }
+            previous = slot
+            return ColorBook.hues[slot]
+        }
+
+        /// The least used color, never the same as the arc just before. While a color is free, the
+        /// first free one in hand-out order. Once all are taken, the one given last (to a smaller item),
+        /// so the biggest items keep a hue of their own.
+        private func newSlot() -> Int {
+            var uses = [Int](repeating: 0, count: ColorBook.hues.count)
+            for slot in known.values { uses[slot] += 1 }
+            let open = uses.indices.filter { $0 != previous }
+            guard let fewest = open.map({ uses[$0] }).min() else { return 0 }
+            let candidates = open.filter { uses[$0] == fewest }
+            return (fewest == 0 ? candidates.first : candidates.last) ?? 0
+        }
     }
 }
 

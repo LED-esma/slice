@@ -239,15 +239,21 @@ struct SunburstView: View {
         func paint(_ arc: SunArc, start: Double, end: Double, ring: Double, tone: Tone, alpha: Double) {
             guard end - start > 0.00005, let (inner, outer) = geometry.radii(ring: ring) else { return }
             var path = Path()
-            let a0 = Angle(radians: RingGeometry.angle(start)), a1 = Angle(radians: RingGeometry.angle(end))
-            path.addArc(center: center, radius: outer, startAngle: a0, endAngle: a1, clockwise: false)
-            path.addArc(center: center, radius: inner, startAngle: a1, endAngle: a0, clockwise: true)
-            path.closeSubpath()
+            if end - start > 0.99999 {
+                // A whole ring: two circles, so no edge is drawn across it at 12 o'clock.
+                path.addEllipse(in: CGRect(x: center.x - outer, y: center.y - outer, width: outer * 2, height: outer * 2))
+                path.addEllipse(in: CGRect(x: center.x - inner, y: center.y - inner, width: inner * 2, height: inner * 2))
+            } else {
+                let a0 = Angle(radians: RingGeometry.angle(start)), a1 = Angle(radians: RingGeometry.angle(end))
+                path.addArc(center: center, radius: outer, startAngle: a0, endAngle: a1, clockwise: false)
+                path.addArc(center: center, radius: inner, startAngle: a1, endAngle: a0, clockwise: true)
+                path.closeSubpath()
+            }
             let (r, g, b) = tone.rgb(dark: dark)
             var opacity = alpha
             if arc.kind == .measuring { opacity *= reduceMotion ? 0.55 : 0.4 + 0.3 * pulse }
             if let highlight, !highlight(arc) { opacity *= 0.7 }
-            context.fill(path, with: .color(Color(red: r, green: g, blue: b).opacity(opacity)))
+            context.fill(path, with: .color(Color(red: r, green: g, blue: b).opacity(opacity)), style: FillStyle(eoFill: true))
             context.stroke(path, with: .color(separator), lineWidth: 1)
             if arc.key == marked { markedPath = path }
         }
