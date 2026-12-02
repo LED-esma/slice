@@ -148,8 +148,9 @@ private struct StatusBar: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                if model.notScannedCount > 0 && !model.hasFullDiskAccess {
-                    NotScannedNote(count: model.notScannedCount)
+                let notScanned = model.notScannedFolders()
+                if !notScanned.isEmpty && !model.hasFullDiskAccess {
+                    NotScannedNote(folders: notScanned)
                         .layoutPriority(1)
                 }
                 Spacer(minLength: 12)
@@ -176,10 +177,10 @@ private struct StatusBar: View {
     }
 
     private var totals: String {
-        let size = formatBytes(model.root?.size ?? 0)
-        guard let root = model.root, !root.children.isEmpty else { return "No items" }
-        let count = root.fileCount
-        return "\(size) in \(count == 1 ? "1 file" : "\(count.formatted()) files")"
+        guard let root = model.root else { return "No items" }
+        return Wording.totals(size: root.size, files: root.fileCount, isEmpty: root.children.isEmpty,
+                              used: Wording.usedSpace(rootPath: root.path, places: model.places,
+                                                      total: model.volumeTotal, free: model.volumeFree))
     }
 }
 
@@ -218,20 +219,33 @@ private struct NoticeLine: View {
     }
 }
 
-/// How many protected folders the scan left closed, and the way to let Slice measure them all.
+/// How many protected folders the scan left closed, which ones (each to scan or find in the list),
+/// and the way to let Slice measure them all.
 private struct NotScannedNote: View {
     @Environment(ScanModel.self) private var model
     @Environment(Browser.self) private var browser
-    let count: Int
+    let folders: [FileNode]
+    @State private var showsFolders = false
     @State private var showsAccess = false
     @State private var settingsFailed = false
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(Wording.notScanned(count))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .fixedSize()
+            Button { showsFolders = true } label: {
+                HStack(spacing: 4) {
+                    Text(Wording.notScanned(folders.count))
+                    Image(systemName: "chevron.up")
+                        .font(.caption2.weight(.semibold))
+                        .accessibilityHidden(true)
+                }
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .fixedSize()
+            .popover(isPresented: $showsFolders, arrowEdge: .top) {
+                NotScannedList(folders: folders) { showsFolders = false }
+            }
             Button("Full Disk Access…") { showsAccess = true }
                 .controlSize(.small)
                 .fixedSize()
@@ -261,5 +275,74 @@ private struct NotScannedNote: View {
         }
         .padding(16)
         .frame(width: 340)
+    }
+}
+
+/// The folders the scan left closed: each one's name and where it is, a Scan button, and a click on the
+/// name finds it in the list.
+private struct NotScannedList: View {
+    @Environment(ScanModel.self) private var model
+    @Environment(Browser.self) private var browser
+    let folders: [FileNode]
+    let close: () -> Void
+
+    var body: some View {
+        let rootTitle = Wording.windowTitle(rootName: model.root?.name, places: model.places)
+        ScrollView {
+            VStack(spacing: 0) {
+                ForEach(folders) { node in
+                    let measuring = model.isMeasuring(node)
+                    HStack(spacing: 8) {
+                        Button {
+                            browser.select(node)
+                            close()
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "folder")
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 18)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(node.name)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Text(Wording.location(of: node, rootTitle: rootTitle))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.head)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 5)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(RowButtonStyle())
+                        .accessibilityLabel("\(node.name), in \(Wording.location(of: node, rootTitle: rootTitle))")
+                        .help(node.path)
+                        if measuring {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.mini)
+                                Text(Wording.RowSize.scanning.text)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .font(.callout)
+                        } else {
+                            Button("Scan") { browser.scanFolder(node) }
+                                .controlSize(.small)
+                                .disabled(!browser.canScan(node))
+                                .accessibilityLabel("Scan \(node.name)")
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                }
+            }
+            .padding(.vertical, 8)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(width: 340)
+        .frame(maxHeight: 360)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

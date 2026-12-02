@@ -21,6 +21,36 @@ final class WindowLogicTests: XCTestCase {
                        "a folder still being counted shows its running size, never Empty")
     }
 
+    func testAWholeDiskSaysHowMuchOfItsUsedSpaceWasMeasured() {
+        let disk = Place(name: "Macintosh HD", url: URL(fileURLWithPath: "/"), kind: .startupDisk, total: 500_000_000_000, free: 64_000_000_000)
+        let stick = Place(name: "Stick", url: URL(fileURLWithPath: "/Volumes/Stick"), kind: .volume, total: 1, free: 0)
+        let home = Place(name: "me", url: URL(fileURLWithPath: "/Users/me"), kind: .homeFolder, total: nil, free: nil)
+        let places = [disk, home, stick]
+        let used = Wording.usedSpace(rootPath: "/", places: places, total: 500_000_000_000, free: 64_000_000_000)
+        XCTAssertEqual(used, 436_000_000_000)
+        XCTAssertEqual(Wording.totals(size: 291_210_000_000, files: 900_000, isEmpty: false, used: used),
+                       "291.21 GB measured of 436 GB used")
+        XCTAssertNotNil(Wording.usedSpace(rootPath: "/Volumes/Stick", places: places, total: 10, free: 4), "another volume too")
+        XCTAssertNil(Wording.usedSpace(rootPath: "/Users/me", places: places, total: 500, free: 64), "the home folder is not a disk")
+        XCTAssertNil(Wording.usedSpace(rootPath: "/Users/me/Music", places: places, total: 500, free: 64), "nor is a plain folder")
+        XCTAssertEqual(Wording.totals(size: 2_000_000, files: 1_234, isEmpty: false, used: nil), "2 MB in 1,234 files")
+        XCTAssertEqual(Wording.totals(size: 2_000, files: 1, isEmpty: false, used: nil), "2 KB in 1 file")
+        XCTAssertEqual(Wording.totals(size: 0, files: 0, isEmpty: true, used: 400), "No items")
+    }
+
+    func testAFolderLeftClosedSaysWhereItIs() {
+        let root = FileNode(root: URL(fileURLWithPath: "/Users/me"))
+        let library = folder("Library"), mail = folder("Mail", .notScanned), desktop = folder("Desktop", .notScanned)
+        root.setChildren([library, desktop])
+        library.setChildren([mail])
+        XCTAssertEqual(Wording.location(of: mail, rootTitle: "me"), "Library")
+        XCTAssertEqual(Wording.location(of: desktop, rootTitle: "me"), "me", "a folder at the top names the scan")
+        let photos = folder("Photos Library.photoslibrary", .notScanned), old = folder("Old")
+        library.setChildren([mail, old])
+        old.setChildren([photos])
+        XCTAssertEqual(Wording.location(of: photos, rootTitle: "me"), "Library/Old")
+    }
+
     func testADiskBarShowsTheUsedShareAndSaysUsedAndFree() {
         let half = Wording.capacity(total: 500_000_000_000, free: 250_000_000_000)
         XCTAssertEqual(half?.used ?? -1, 0.5, accuracy: 1e-9)

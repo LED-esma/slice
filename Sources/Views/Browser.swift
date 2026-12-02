@@ -203,6 +203,13 @@ import Observation
         }
     }
 
+    /// Puts the folder that holds `node` in the center and selects `node`, so the list shows it.
+    func select(_ node: FileNode) {
+        guard let parent = node.parent, parent.topmost === model.root else { return }
+        if parent !== focus { zoom(into: parent) }
+        selected = node
+    }
+
     func goUp() {
         if canGoUp, let parent = focus?.parent { zoom(into: parent) }
     }

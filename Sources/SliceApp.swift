@@ -32,6 +32,9 @@ struct SliceCommands: Commands {
                 .keyboardShortcut(".")
                 .disabled(model.state != .scanning)
             Divider()
+            // The same as the Scan button on the selected row.
+            Button("Scan Folder") { if let node = browser.target { browser.scanFolder(node) } }
+                .disabled(browser.target.map { !browser.canScan($0) } ?? true)
             Button("Show in Finder") { if let node = browser.target { browser.reveal(node) } }
                 .disabled(browser.target == nil)
             Button("Move to Trash") { if let node = browser.target { browser.trash(node) } }

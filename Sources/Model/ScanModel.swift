@@ -52,6 +52,8 @@ import Observation
     @ObservationIgnored private var topLevel: [FileNode] = []
     /// Top-level folders still being scanned.
     @ObservationIgnored private var pending: Set<ObjectIdentifier> = []
+    /// The last answer of `notScannedFolders()`, by root and revision.
+    @ObservationIgnored private var notScannedCache: (key: [Int], folders: [FileNode])?
     /// Observed, so `canUndoTrash` and `lastTrashedName` tell views when the undo stack fills or empties.
     private var trashed: [Trashed] = []
 
@@ -151,6 +153,25 @@ import Observation
     /// Whether `node` is being scanned on request.
     func isMeasuring(_ node: FileNode) -> Bool {
         measuring.contains(ObjectIdentifier(node))
+    }
+
+    /// Every folder in the current tree the scan left closed, at any depth, in path order.
+    /// Worked out again only when the tree changes.
+    func notScannedFolders() -> [FileNode] {
+        guard let root else { return [] }
+        let key = [ObjectIdentifier(root).hashValue, revision]
+        if let notScannedCache, notScannedCache.key == key { return notScannedCache.folders }
+        var found: [FileNode] = []
+        var stack = [root]
+        while let folder = stack.popLast() {
+            for child in folder.children where child.isDirectory {
+                if child.status == .notScanned { found.append(child) } else { stack.append(child) }
+            }
+        }
+        let paths = found.map(\.path)
+        let sorted = zip(found, paths).sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }.map(\.0)
+        notScannedCache = (key, sorted)
+        return sorted
     }
 
     /// Reads the Full Disk Access hint again. Called at launch and when a scan that could leave folders closed starts.
