@@ -44,6 +44,7 @@ targets:
         NSDownloadsFolderUsageDescription: Slice reads this folder to measure how much space it uses.
         NSRemovableVolumesUsageDescription: Slice reads this folder to measure how much space it uses.
         NSNetworkVolumesUsageDescription: Slice reads this folder to measure how much space it uses.
+        NSAppDataUsageDescription: Slice reads this folder to measure how much space it uses.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.forbi.Slice
