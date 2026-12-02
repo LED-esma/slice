@@ -150,12 +150,18 @@ private struct StatusBar: View {
                 }
                 if model.notScannedCount > 0 && !model.hasFullDiskAccess {
                     NotScannedNote(count: model.notScannedCount)
+                        .layoutPriority(1)
                 }
                 Spacer(minLength: 12)
                 if model.volumeTotal > 0 {
-                    Text("\(formatBytes(model.volumeFree)) free of \(formatBytes(model.volumeTotal))")
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    // In a narrow window the free space goes first: the start screen shows it too.
+                    ViewThatFits(in: .horizontal) {
+                        Text("\(formatBytes(model.volumeFree)) free of \(formatBytes(model.volumeTotal))")
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                    .layoutPriority(-1)
                 }
             case .idle:
                 Text("Stopped. \(totals) so far")
@@ -225,8 +231,10 @@ private struct NotScannedNote: View {
             Text(Wording.notScanned(count))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .fixedSize()
             Button("Full Disk Access…") { showsAccess = true }
                 .controlSize(.small)
+                .fixedSize()
                 .popover(isPresented: $showsAccess, arrowEdge: .top) { access }
         }
     }
