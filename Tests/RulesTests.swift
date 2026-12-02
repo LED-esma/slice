@@ -56,6 +56,16 @@ final class RulesTests: XCTestCase {
         XCTAssertNil(TrashRules.refusal(for: file, root: root, pending: [ObjectIdentifier(folder)]))
     }
 
+    func testDiskRefusals() {
+        let file = FileNode(name: "f", isDirectory: false, size: 1)
+        let folder = FileNode(name: "d", isDirectory: true, size: 0)
+        XCTAssertNil(TrashRules.diskRefusal(for: file, onDisk: .notFolder))
+        XCTAssertNil(TrashRules.diskRefusal(for: folder, onDisk: .folder))
+        XCTAssertEqual(TrashRules.diskRefusal(for: file, onDisk: nil)?.message, "f is no longer there. Scan again to update.")
+        XCTAssertEqual(TrashRules.diskRefusal(for: file, onDisk: .folder)?.message, "f has changed since the scan. Scan again to update.")
+        XCTAssertNotNil(TrashRules.diskRefusal(for: folder, onDisk: .notFolder))
+    }
+
     func testMissingRootMessage() {
         XCTAssertEqual(SliceError.cannotScan("/nope", errno: ENOENT).message, "This folder does not exist: /nope")
         XCTAssertEqual(SliceError.cannotScan("/x", errno: EACCES).message, "Slice can't read this folder: /x")

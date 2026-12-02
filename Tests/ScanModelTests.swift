@@ -186,7 +186,7 @@ import XCTest
         let smallSize = try write("sub/small.bin", bytes: 5_000)
         let otherSize = try write("other.bin", bytes: 20_000)
         let model = ScanModel()
-        addTeardownBlock { @MainActor in while model.canUndoTrash { try? model.undoTrash() } }
+        addTeardownBlock { @MainActor in Self.undoAll(model) }
         model.scan(folder)
         try await waitForScan(model)
         let root = try XCTUnwrap(model.root)
@@ -225,5 +225,78 @@ import XCTest
         try await waitForScan(model)
         XCTAssertThrowsError(try model.trash(model.root!))
         XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    /// Puts back everything a test trashed. Stops at the first failure, since a failed undo stays on the stack.
+    private static func undoAll(_ model: ScanModel) {
+        while model.canUndoTrash {
+            do { try model.undoTrash() } catch { return }
+        }
+    }
+
+    func testFailedPutBackKeepsTheUndoAndNeverOverwrites() async throws {
+        let size = try write("sub/a.bin", bytes: 40_000)
+        let model = ScanModel()
+        addTeardownBlock { @MainActor in Self.undoAll(model) }
+        model.scan(folder)
+        try await waitForScan(model)
+        let root = try XCTUnwrap(model.root)
+        let a = try XCTUnwrap(node("sub/a.bin", in: root))
+        let path = a.url.path
+        try model.trash(a)
+
+        // A new file now has the old name: put-back must fail and leave the new file alone.
+        let newcomer = Data("new file".utf8)
+        try newcomer.write(to: URL(fileURLWithPath: path))
+        XCTAssertThrowsError(try model.undoTrash()) { error in
+            XCTAssertTrue((error as? SliceError)?.message.contains("already in its old place") == true, "\(error)")
+        }
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), newcomer)
+        XCTAssertTrue(model.canUndoTrash)
+        XCTAssertEqual(model.lastTrashedName, "a.bin")
+
+        // The old folder is gone: put-back fails, the undo stays.
+        try FileManager.default.removeItem(atPath: path)
+        let sub = folder.appendingPathComponent("sub"), moved = folder.appendingPathComponent("moved")
+        try FileManager.default.moveItem(at: sub, to: moved)
+        XCTAssertThrowsError(try model.undoTrash())
+        XCTAssertTrue(model.canUndoTrash)
+
+        // Once the folder is back, the same undo works.
+        try FileManager.default.moveItem(at: moved, to: sub)
+        try model.undoTrash()
+        XCTAssertFalse(model.canUndoTrash)
+        XCTAssertEqual(allocated(path), size)
+        XCTAssertEqual(root.size, size)
+        XCTAssertNotNil(node("sub/a.bin", in: root))
+    }
+
+    func testTrashRefusesWhatIsGoneOrChangedKind() async throws {
+        try write("gone.bin", bytes: 1_000)
+        try write("swap.bin", bytes: 1_000)
+        let keep = try write("keep.bin", bytes: 1_000)
+        let model = ScanModel()
+        addTeardownBlock { @MainActor in Self.undoAll(model) }
+        model.scan(folder)
+        try await waitForScan(model)
+        let root = try XCTUnwrap(model.root)
+        let total = root.size
+
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("gone.bin"))
+        XCTAssertThrowsError(try model.trash(try XCTUnwrap(node("gone.bin", in: root)))) { error in
+            XCTAssertTrue((error as? SliceError)?.message.contains("no longer there") == true, "\(error)")
+        }
+
+        let swap = folder.appendingPathComponent("swap.bin")
+        try FileManager.default.removeItem(at: swap)
+        try FileManager.default.createDirectory(at: swap, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try model.trash(try XCTUnwrap(node("swap.bin", in: root)))) { error in
+            XCTAssertTrue((error as? SliceError)?.message.contains("changed since the scan") == true, "\(error)")
+        }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: swap.path), "the new folder was not trashed")
+        XCTAssertFalse(model.canUndoTrash)
+        XCTAssertEqual(root.size, total, "refused items stay in the tree")
+        XCTAssertEqual(allocated(folder.path + "/keep.bin"), keep)
     }
 }
