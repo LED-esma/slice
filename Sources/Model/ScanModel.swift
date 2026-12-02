@@ -1,0 +1,172 @@
+import AppKit
+import Observation
+
+/// Scans a folder into a `FileNode` tree, keeps it current while the scan runs,
+/// and moves items to the Trash with undo.
+@MainActor @Observable final class ScanModel {
+    enum State: Equatable {
+        case idle
+        case scanning
+        case done
+        case failed(String)
+    }
+
+    private(set) var root: FileNode?
+    private(set) var state: State = .idle
+    private(set) var scannedCount = 0
+    private(set) var currentPath = ""
+    /// Folders the scan could not read (permission denied); they count as empty.
+    private(set) var unreadableCount = 0
+    /// Bumps whenever the tree changes, at most about 5 times a second during a scan.
+    private(set) var revision = 0
+    /// Size and free space, in bytes, of the volume that holds the root.
+    private(set) var volumeTotal: Int64 = 0
+    private(set) var volumeFree: Int64 = 0
+
+    var canUndoTrash: Bool { !trashed.isEmpty }
+    var lastTrashedName: String? { trashed.last?.node.name }
+
+    @ObservationIgnored private var job: ScanJob?
+    @ObservationIgnored private var poller: Task<Void, Never>?
+    /// The root's direct children, in the order the scanner reported them.
+    @ObservationIgnored private var topLevel: [FileNode] = []
+    /// Top-level folders still being scanned.
+    @ObservationIgnored private var pending: Set<ObjectIdentifier> = []
+    @ObservationIgnored private var trashed: [Trashed] = []
+
+    private struct Trashed {
+        let node: FileNode
+        let parent: FileNode
+        let original: URL
+        let inTrash: URL
+    }
+
+    /// How often a running scan shows its progress.
+    static let refreshInterval: Duration = .milliseconds(200)
+
+    /// Starts scanning `url`, stopping any scan already running.
+    func scan(_ url: URL) {
+        cancel()
+        let rootURL = url.standardizedFileURL.resolvingSymlinksInPath()
+        let job = ScanJob(rootPath: rootURL.path)
+        self.job = job
+        root = FileNode(root: rootURL)
+        topLevel = []
+        pending = []
+        scannedCount = 0
+        unreadableCount = 0
+        currentPath = rootURL.path
+        state = .scanning
+        revision += 1
+        readVolumeSpace(of: rootURL)
+
+        DispatchQueue.global(qos: .userInitiated).async { job.run() }
+        poller = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.refreshInterval)
+                guard let self, self.job === job, !Task.isCancelled else { return }
+                if self.apply(job.take()) { return }
+            }
+        }
+    }
+
+    /// Stops a running scan. What was measured so far stays on screen.
+    func cancel() {
+        job?.cancel()
+        job = nil
+        poller?.cancel()
+        poller = nil
+        pending = []
+        if state == .scanning { state = .idle }
+    }
+
+    /// Moves `node` to the Trash and takes it out of the tree. `undoTrash()` puts it back.
+    func trash(_ node: FileNode) throws {
+        if let refusal = TrashRules.refusal(for: node, root: root, pending: pending) { throw refusal }
+        guard let parent = node.parent else { throw SliceError(message: "\(node.name) is no longer in this scan.") }
+        let original = node.url
+        var inTrash: NSURL?
+        do {
+            try FileManager.default.trashItem(at: original, resultingItemURL: &inTrash)
+        } catch {
+            throw SliceError(message: "Couldn't move \(node.name) to the Trash. \(error.localizedDescription)")
+        }
+        parent.remove(node)
+        if let inTrash = inTrash as URL? {
+            trashed.append(Trashed(node: node, parent: parent, original: original, inTrash: inTrash))
+        }
+        revision += 1
+    }
+
+    /// Puts the most recently trashed item back where it was, on disk and in the tree.
+    func undoTrash() throws {
+        guard let last = trashed.popLast() else { return }
+        do {
+            try FileManager.default.moveItem(at: last.inTrash, to: last.original)
+        } catch {
+            let stillThere = FileManager.default.fileExists(atPath: last.inTrash.path)
+            throw SliceError(message: "Couldn't put back \(last.node.name). "
+                + (stillThere ? "It is still in the Trash." : "It is no longer in the Trash."))
+        }
+        // After a new scan the old folder is gone from the tree; the file is back on disk either way.
+        if let root, last.parent.topmost === root {
+            last.parent.insert(last.node)
+            revision += 1
+        }
+    }
+
+    func reveal(_ node: FileNode) {
+        NSWorkspace.shared.activateFileViewerSelecting([node.url])
+    }
+
+    // MARK: Private
+
+    /// Applies one batch of scan results. Returns true when the scan has ended.
+    private func apply(_ update: ScanJob.Update) -> Bool {
+        guard let root else { return true }
+        if let nodes = update.topLevel {
+            topLevel = nodes
+            root.setChildren(nodes)
+            pending = Set(nodes.filter(\.isDirectory).map(ObjectIdentifier.init))
+        }
+        for (index, copy) in update.finished where index < topLevel.count {
+            topLevel[index].adopt(copy)
+            pending.remove(ObjectIdentifier(topLevel[index]))
+        }
+        for (index, total) in update.progress where index < topLevel.count {
+            let node = topLevel[index]
+            if pending.contains(ObjectIdentifier(node)) { node.setProgress(size: total.size, files: total.files) }
+        }
+        scannedCount = update.scannedCount
+        unreadableCount = update.unreadableCount
+        currentPath = update.currentPath
+
+        switch update.outcome {
+        case nil:
+            root.setProgress(size: root.children.reduce(0) { $0 + $1.size },
+                             files: root.children.reduce(0) { $0 + $1.fileCount })
+        case .done:
+            root.finish()
+            state = .done
+        case .failed(let error):
+            self.root = nil
+            state = .failed(error.message)
+        case .cancelled:
+            break
+        }
+        revision += 1
+        if update.outcome != nil {
+            job = nil
+            poller = nil
+            pending = []
+            return true
+        }
+        return false
+    }
+
+    private func readVolumeSpace(of url: URL) {
+        let values = try? url.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey])
+        volumeTotal = Int64(values?.volumeTotalCapacity ?? 0)
+        volumeFree = values?.volumeAvailableCapacityForImportantUsage ?? 0
+    }
+}
