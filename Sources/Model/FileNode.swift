@@ -18,6 +18,17 @@ final class FileNode: Identifiable, @unchecked Sendable {
     private let basePath: String?
     private var files: Int32
 
+    enum Status: UInt8, Sendable {
+        /// Measured, or a file.
+        case scanned
+        /// A protected folder the scan left closed. Its size is 0 until it is scanned on request.
+        case notScanned
+        /// A folder that could not be opened or read. It counts as empty.
+        case unreadable
+    }
+
+    private(set) var status: Status = .scanned
+
     /// Files (not folders) at or below this node.
     var fileCount: Int { Int(files) }
 
@@ -121,5 +132,21 @@ final class FileNode: Identifiable, @unchecked Sendable {
         other.children = []
         size = other.size
         files = other.files
+        status = other.status
+    }
+
+    /// Marks a folder the scanner did not open (scanner thread, before the node is handed over; or main actor).
+    func mark(_ status: Status) {
+        self.status = status
+    }
+
+    /// Takes over `other`, this folder measured on request: its children and totals, a scanned status,
+    /// and the change in size for every folder above, keeping this folder's place biggest first.
+    func fill(from other: FileNode) {
+        let up = parent
+        up?.remove(self)
+        adopt(other)
+        status = .scanned
+        up?.insert(self)
     }
 }

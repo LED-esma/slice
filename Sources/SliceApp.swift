@@ -56,31 +56,25 @@ struct SliceCommands: Commands {
 }
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
-    let model = ScanModel()
+    let model = ScanModel(traceOpens: LaunchRules.traceOpens(arguments: CommandLine.arguments,
+                                                             environment: ProcessInfo.processInfo.environment))
     lazy var browser = Browser(model: model)
     /// A folder given with `--scan <path>`. When set, nothing else is scanned.
-    private let scanArgument = AppDelegate.scanPath(in: CommandLine.arguments)
-    private var openedFolder = false
-
-    /// The path after `--scan`, if any.
-    static func scanPath(in arguments: [String]) -> String? {
-        guard let i = arguments.firstIndex(of: "--scan"), i + 1 < arguments.count else { return nil }
-        return arguments[i + 1]
-    }
+    private let scanArgument = LaunchRules.scanPath(in: CommandLine.arguments)
 
     /// A folder opened on the app: `open -a Slice <folder>` or dropped on the Dock icon.
     /// Arrives before applicationDidFinishLaunching when it is what launched the app.
     func application(_ application: NSApplication, open urls: [URL]) {
         guard scanArgument == nil, let folder = urls.last else { return }
-        openedFolder = true
         model.scan(folder)
     }
 
+    /// Nothing is scanned at launch unless a folder was given; otherwise the window shows where to start.
     func applicationDidFinishLaunching(_ notification: Notification) {
+        model.checkFullDiskAccess()
+        model.refreshPlaces()
         if let path = scanArgument {
             model.scan(URL(fileURLWithPath: (path as NSString).expandingTildeInPath))
-        } else if !openedFolder {
-            model.scan(FileManager.default.homeDirectoryForCurrentUser)
         }
     }
 

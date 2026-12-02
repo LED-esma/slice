@@ -39,6 +39,8 @@
 	<string>public.app-category.utilities</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
+	<key>NSAppDataUsageDescription</key>
+	<string>Slice reads this folder to measure how much space it uses.</string>
 	<key>NSDesktopFolderUsageDescription</key>
 	<string>Slice reads this folder to measure how much space it uses.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
