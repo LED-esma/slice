@@ -101,6 +101,49 @@ import XCTest
         XCTAssertTrue(opened.contains(home + "/Library/Preferences"))
     }
 
+    func testTheScannerMatchesProtectedFoldersInAnyCase() async throws {
+        try XCTSkipIf(pathconf(home, _PC_CASE_SENSITIVE) == 1, "this disk is case-sensitive")
+        let job = ScanJob(rootPath: home.uppercased(), protected: protected, traceOpens: true)
+        job.run()
+        XCTAssertEqual(job.take().outcome, .done)
+        XCTAssertEqual(job.openedPaths.filter { protected.encloses($0) }, [], "opened a protected folder")
+        XCTAssertTrue(job.openedPaths.contains(home.uppercased() + "/Documents2"), "the scan did run")
+    }
+
+    func testARootTypedInAnotherCaseIsSpelledAsOnDisk() async throws {
+        try XCTSkipIf(pathconf(home, _PC_CASE_SENSITIVE) == 1, "this disk is case-sensitive")
+        let model = model()
+        try await scan(model, home.uppercased())
+        let root = try XCTUnwrap(model.root)
+        XCTAssertEqual(root.path, home)
+        XCTAssertEqual(model.notScannedCount, deferredNames.count)
+        XCTAssertEqual(node("Desktop", in: root)?.status, .notScanned)
+    }
+
+    func testConsentForAVolumeLastsForThisSessionOnly() async throws {
+        let volume = home + "/Volume"
+        let size = try write("Volume/v.bin", bytes: 8_000)
+        protected = .standard(home: home, volumes: [volume])
+
+        let first = model()
+        try await scan(first, home)
+        let mount = try XCTUnwrap(node("Volume", in: try XCTUnwrap(first.root)))
+        XCTAssertEqual(mount.status, .notScanned)
+        try first.scanDeferred(mount)
+        try await waitForRequest(first, mount)
+        XCTAssertEqual(mount.size, size)
+        XCTAssertNil(defaults.object(forKey: AllowedFolders.key), "a volume's mount point is never saved")
+
+        try await scan(first, home)
+        XCTAssertEqual(node("Volume", in: first.root!)?.status, .scanned, "still allowed in this session")
+
+        // A later launch asks again, even if an earlier build saved the path.
+        defaults.set([volume], forKey: AllowedFolders.key)
+        let later = model()
+        try await scan(later, home)
+        XCTAssertEqual(node("Volume", in: later.root!)?.status, .notScanned)
+    }
+
     func testProtectedFoldersShowOnceAsNotScanned() async throws {
         let probes = ProbeCount()
         let model = model(probes: probes)
