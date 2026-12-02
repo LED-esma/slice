@@ -15,7 +15,7 @@ import Observation
     private(set) var state: State = .idle
     private(set) var scannedCount = 0
     private(set) var currentPath = ""
-    /// Folders the scan could not read (permission denied); they count as empty.
+    /// Folders the scan could not read (permission denied), which count as empty, plus single entries it could not read.
     private(set) var unreadableCount = 0
     /// Bumps whenever the tree changes, at most about 5 times a second during a scan.
     private(set) var revision = 0
@@ -85,6 +85,8 @@ import Observation
         if let refusal = TrashRules.refusal(for: node, root: root, pending: pending) { throw refusal }
         guard let parent = node.parent else { throw SliceError(message: "\(node.name) is no longer in this scan.") }
         let original = node.url
+        // Limit: a file swapped for another of the same name and kind since the scan is not detected.
+        if let refusal = TrashRules.diskRefusal(for: node, onDisk: Self.kind(at: original.path)) { throw refusal }
         var inTrash: NSURL?
         do {
             try FileManager.default.trashItem(at: original, resultingItemURL: &inTrash)
@@ -92,22 +94,32 @@ import Observation
             throw SliceError(message: "Couldn't move \(node.name) to the Trash. \(error.localizedDescription)")
         }
         parent.remove(node)
-        if let inTrash = inTrash as URL? {
-            trashed.append(Trashed(node: node, parent: parent, original: original, inTrash: inTrash))
-        }
         revision += 1
+        guard let inTrash = inTrash as URL? else {
+            throw SliceError(message: "Moved \(node.name) to the Trash, but Slice can't undo this one. Put it back from the Trash in Finder.")
+        }
+        trashed.append(Trashed(node: node, parent: parent, original: original, inTrash: inTrash))
     }
 
     /// Puts the most recently trashed item back where it was, on disk and in the tree.
+    /// If it can't go back, the undo is kept so it can be tried again.
     func undoTrash() throws {
-        guard let last = trashed.popLast() else { return }
+        guard let last = trashed.last else { return }
+        guard Self.kind(at: last.inTrash.path) != nil else {
+            // Nothing left to put back, so keeping the entry would block every older undo.
+            trashed.removeLast()
+            throw SliceError(message: "Couldn't put back \(last.node.name). It is no longer in the Trash.")
+        }
+        // Never overwrite: something with this name may have been made in the old place since.
+        guard Self.kind(at: last.original.path) == nil else {
+            throw SliceError(message: "Couldn't put back \(last.node.name). Something with that name is already in its old place.")
+        }
         do {
             try FileManager.default.moveItem(at: last.inTrash, to: last.original)
         } catch {
-            let stillThere = FileManager.default.fileExists(atPath: last.inTrash.path)
-            throw SliceError(message: "Couldn't put back \(last.node.name). "
-                + (stillThere ? "It is still in the Trash." : "It is no longer in the Trash."))
+            throw SliceError(message: "Couldn't put back \(last.node.name). Its old folder may be gone. It is still in the Trash.")
         }
+        trashed.removeLast()
         // After a new scan the old folder is gone from the tree; the file is back on disk either way.
         if let root, last.parent.topmost === root {
             last.parent.insert(last.node)
@@ -162,6 +174,13 @@ import Observation
             return true
         }
         return false
+    }
+
+    /// What is at `path` now, without following symlinks; nil when nothing is there.
+    private static func kind(at path: String) -> TrashRules.DiskKind? {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return nil }
+        return info.st_mode & S_IFMT == S_IFDIR ? .folder : .notFolder
     }
 
     private func readVolumeSpace(of url: URL) {

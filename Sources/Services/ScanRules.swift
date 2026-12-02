@@ -55,4 +55,15 @@ enum TrashRules {
         }
         return nil
     }
+
+    enum DiskKind { case folder, notFolder }
+
+    /// Why `node` may not go to the Trash given what is at its path now (nil means nothing is), or nil when it may.
+    static func diskRefusal(for node: FileNode, onDisk: DiskKind?) -> SliceError? {
+        guard let onDisk else { return SliceError(message: "\(node.name) is no longer there. Scan again to update.") }
+        if (onDisk == .folder) != node.isDirectory {
+            return SliceError(message: "\(node.name) has changed since the scan. Scan again to update.")
+        }
+        return nil
+    }
 }
