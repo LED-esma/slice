@@ -53,7 +53,13 @@ import Observation
     /// Top-level folders still being scanned.
     @ObservationIgnored private var pending: Set<ObjectIdentifier> = []
     /// The last answer of `notScannedFolders()`, by root and revision.
-    @ObservationIgnored private var notScannedCache: (key: [Int], folders: [FileNode])?
+    @ObservationIgnored private var notScannedCache: NotScannedCache?
+    /// Weak: a new scan's root could reuse a freed root's address, so the root itself is compared.
+    private struct NotScannedCache {
+        weak var root: FileNode?
+        let revision: Int
+        let folders: [FileNode]
+    }
     /// Observed, so `canUndoTrash` and `lastTrashedName` tell views when the undo stack fills or empties.
     private var trashed: [Trashed] = []
 
@@ -159,8 +165,9 @@ import Observation
     /// Worked out again only when the tree changes.
     func notScannedFolders() -> [FileNode] {
         guard let root else { return [] }
-        let key = [ObjectIdentifier(root).hashValue, revision]
-        if let notScannedCache, notScannedCache.key == key { return notScannedCache.folders }
+        if let notScannedCache, notScannedCache.root === root, notScannedCache.revision == revision {
+            return notScannedCache.folders
+        }
         var found: [FileNode] = []
         var stack = [root]
         while let folder = stack.popLast() {
@@ -170,7 +177,7 @@ import Observation
         }
         let paths = found.map(\.path)
         let sorted = zip(found, paths).sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }.map(\.0)
-        notScannedCache = (key, sorted)
+        notScannedCache = NotScannedCache(root: root, revision: revision, folders: sorted)
         return sorted
     }
 

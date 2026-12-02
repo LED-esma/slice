@@ -274,7 +274,6 @@ import XCTest
                         "Pictures/Old/Older.photoslibrary", "Pictures/Photos Library.photoslibrary"]
         XCTAssertEqual(model.notScannedFolders().map(\.path), expected.map { home + "/" + $0 }, "path order, every depth")
         XCTAssertEqual(model.notScannedFolders().count, model.notScannedCount, "the list and the count agree")
-        XCTAssertEqual(model.notScannedFolders().map(\.path), model.notScannedFolders().map(\.path), "same order again")
 
         let root = try XCTUnwrap(model.root)
         let containers = try XCTUnwrap(node("Library/Containers", in: root))

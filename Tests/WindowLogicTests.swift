@@ -136,6 +136,26 @@ final class WindowLogicTests: XCTestCase {
         XCTAssertFalse(browser.canScan(open))
     }
 
+    @MainActor func testSelectingAFolderCentersItsParentAndIgnoresAnOldTree() {
+        let model = ScanModel(protected: ProtectedFolders.none, fullDiskAccessProbe: { false })
+        let browser = Browser(model: model)
+        browser.scan(URL(fileURLWithPath: "/var/empty"))
+        let library = folder("Library"), mail = folder("Mail", .notScanned)
+        model.root?.setChildren([library])
+        library.setChildren([mail])
+        model.cancel()
+        browser.select(mail)
+        XCTAssertTrue(browser.focus === library, "the folder that holds it goes to the center")
+        XCTAssertTrue(browser.selected === mail)
+
+        browser.scan(URL(fileURLWithPath: "/var/empty"))
+        model.cancel()
+        let newRoot = model.root
+        browser.select(mail)
+        XCTAssertTrue(browser.focus === newRoot, "a folder from the old tree changes nothing")
+        XCTAssertNil(browser.selected)
+    }
+
     @MainActor func testTheStartScreenStaysOffWhenANewScanReplacesTheTree() {
         let model = ScanModel(protected: ProtectedFolders.none, fullDiskAccessProbe: { false })
         let browser = Browser(model: model)
