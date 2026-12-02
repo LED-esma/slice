@@ -61,6 +61,33 @@ enum Wording {
                         text: "\(formatBytes(used)) used, \(formatBytes(left)) free")
     }
 
+    /// The scan's totals for the status line. For a whole disk, `used` is the disk's used space, and the line
+    /// says how much of it the scan measured instead of counting files.
+    static func totals(size: Int64, files: Int, isEmpty: Bool, used: Int64?) -> String {
+        guard !isEmpty else { return "No items" }
+        if let used { return "\(formatBytes(size)) measured of \(formatBytes(used)) used" }
+        return "\(formatBytes(size)) in \(files == 1 ? "1 file" : "\(files.formatted()) files")"
+    }
+
+    /// The used space of the disk a scan covers whole (the startup disk or another volume), else nil.
+    static func usedSpace(rootPath: String, places: [Place], total: Int64, free: Int64) -> Int64? {
+        guard total > 0, places.contains(where: { $0.kind != .homeFolder && $0.url.path == rootPath }) else { return nil }
+        return total - min(max(free, 0), total)
+    }
+
+    /// Where a folder sits, enough to tell two of the same name apart: its parent's path inside the scan,
+    /// or the scan's own name for a folder at the top.
+    static func location(of node: FileNode, rootTitle: String) -> String {
+        guard let parent = node.parent, parent.parent != nil else { return rootTitle }
+        var names: [String] = []
+        var folder: FileNode? = parent
+        while let f = folder, f.parent != nil {
+            names.append(f.name)
+            folder = f.parent
+        }
+        return names.reversed().joined(separator: "/")
+    }
+
     static func notScanned(_ count: Int) -> String {
         count == 1 ? "1 folder not scanned" : "\(count.formatted()) folders not scanned"
     }

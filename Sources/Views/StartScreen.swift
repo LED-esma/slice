@@ -35,6 +35,12 @@ struct StartScreen: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             model.refreshPlaces()
         }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
+            model.refreshPlaces()
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in
+            model.refreshPlaces()
+        }
     }
 }
 
@@ -77,15 +83,16 @@ private struct PlaceRow: View {
             .padding(.vertical, 12)
             .contentShape(Rectangle())
         }
-        .buttonStyle(PlaceButtonStyle())
+        .buttonStyle(RowButtonStyle())
         .accessibilityLabel(place.name)
         .accessibilityValue(capacity?.text ?? "Home folder")
         .help(place.url.path)
     }
 }
 
-/// A row that lights up under the pointer and darkens while pressed.
-private struct PlaceButtonStyle: ButtonStyle {
+/// A row that lights up under the pointer and darkens while pressed. The start screen and the list of
+/// folders not scanned use it.
+struct RowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         Lit(configuration: configuration)
     }

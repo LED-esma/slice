@@ -265,4 +265,24 @@ import XCTest
         XCTAssertNil(defaults.object(forKey: AllowedFolders.key))
         XCTAssertEqual(node("Desktop", in: model.root!)?.status, .notScanned)
     }
+
+    func testEveryFolderLeftClosedIsListedAtAnyDepthAndLeavesTheListOnceScanned() async throws {
+        try write("Pictures/Old/Older.photoslibrary/i.bin", bytes: 2_000)
+        let model = model()
+        try await scan(model, home)
+        let expected = ["Desktop", "Documents", "Downloads", "Library/Containers",
+                        "Pictures/Old/Older.photoslibrary", "Pictures/Photos Library.photoslibrary"]
+        XCTAssertEqual(model.notScannedFolders().map(\.path), expected.map { home + "/" + $0 }, "path order, every depth")
+        XCTAssertEqual(model.notScannedFolders().count, model.notScannedCount, "the list and the count agree")
+
+        let root = try XCTUnwrap(model.root)
+        let containers = try XCTUnwrap(node("Library/Containers", in: root))
+        let before = root.size
+        try model.scanDeferred(containers)
+        XCTAssertTrue(model.notScannedFolders().contains { $0 === containers }, "still listed while it is scanned")
+        try await waitForRequest(model, containers)
+        XCTAssertEqual(model.notScannedFolders().map(\.path), expected.filter { $0 != "Library/Containers" }.map { home + "/" + $0 })
+        XCTAssertEqual(model.notScannedFolders().count, model.notScannedCount)
+        XCTAssertEqual(root.size, before + sizes["Library/Containers/app/e.bin"]!, "its size joins the total")
+    }
 }
