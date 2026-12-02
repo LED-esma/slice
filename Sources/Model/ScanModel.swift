@@ -42,6 +42,8 @@ import Observation
     @ObservationIgnored private let probe: (() -> Bool)?
     /// The protected folders of the current scan, minus those the user allowed.
     @ObservationIgnored private var scanProtected = ProtectedFolders.none
+    /// Protected folders scanned on request in this session, volumes included.
+    @ObservationIgnored private var sessionAllowed: Set<String> = []
     /// Scans of single folders the user asked for, by node.
     @ObservationIgnored private var onRequest: [ObjectIdentifier: (job: ScanJob, poller: Task<Void, Never>)] = [:]
     @ObservationIgnored private var job: ScanJob?
@@ -75,7 +77,7 @@ import Observation
     /// Starts scanning `url`, stopping any scan already running.
     func scan(_ url: URL) {
         cancel()
-        let rootURL = url.standardizedFileURL.resolvingSymlinksInPath()
+        let rootURL = Self.onDiskSpelling(url.standardizedFileURL)
         scanProtected = protectedFolders(below: rootURL.path)
         let job = ScanJob(rootPath: rootURL.path, protected: scanProtected, traceOpens: traceOpens)
         self.job = job
@@ -124,6 +126,8 @@ import Observation
         if let refusal = AllowedFolders.refusal(for: node, root: root, scanning: state == .scanning) { throw refusal }
         let id = ObjectIdentifier(node)
         guard node.status != .scanned, onRequest[id] == nil else { return }
+        // Limit: this scan keeps its own list of hard links, so a file hard-linked both inside and outside
+        // this folder counts twice until the next full scan.
         let job = ScanJob(rootPath: node.path, protected: scanProtected, traceOpens: traceOpens)
         measuring.insert(id)
         DispatchQueue.global(qos: .userInitiated).async { job.run() }
@@ -301,12 +305,15 @@ import Observation
         revision += 1
     }
 
-    /// Saves that the user scanned the protected folder at `path`, so later scans enter it without asking.
+    /// Records that the user scanned the protected folder at `path`, so later scans enter it without asking.
+    /// A folder is saved for good; a volume counts for this session only.
     private func remember(_ path: String) {
+        sessionAllowed.insert(path)
+        scanProtected.allowed.insert(path)
+        guard scanProtected.canRemember(path) else { return }
         var saved = AllowedFolders.read(defaults.object(forKey: AllowedFolders.key))
         saved.insert(path)
         defaults.set(saved.sorted(), forKey: AllowedFolders.key)
-        scanProtected.allowed.insert(path)
     }
 
     /// The protected folders a scan of `root` must leave closed: none when it can't reach any, when the root
@@ -314,12 +321,23 @@ import Observation
     private func protectedFolders(below root: String) -> ProtectedFolders {
         var list = protectedList ?? ProtectedFolders.standard(
             home: FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path,
-            volumes: Places.guardedVolumePaths(Places.mountedVolumes()))
+            volumes: Places.guardedVolumePaths(Places.mountedVolumes(readingCapacity: false)))
         guard list.mayDefer(below: root), !list.encloses(root) else { return .none }
         checkFullDiskAccess()
         if hasFullDiskAccess { return .none }
-        list.allowed = AllowedFolders.read(defaults.object(forKey: AllowedFolders.key))
+        // A volume path saved by an earlier build is ignored too.
+        let saved = AllowedFolders.read(defaults.object(forKey: AllowedFolders.key)).filter(list.canRemember)
+        list.allowed = saved.union(sessionAllowed)
         return list
+    }
+
+    /// `url` spelled the way the disk spells it, so a path typed in another case still matches protected folders.
+    /// Only the root, which the user chose, is looked up; then symlinks are resolved as before (/private/tmp stays /tmp).
+    /// A path that does not exist is kept as it is, so the scan can say so.
+    private static func onDiskSpelling(_ url: URL) -> URL {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard realpath(url.path, &buffer) != nil else { return url.resolvingSymlinksInPath() }
+        return URL(fileURLWithPath: String(cString: buffer)).resolvingSymlinksInPath()
     }
 
     /// A hint, not a fact: Apple offers no API for this. Opens a folder that only Full Disk Access unlocks:
