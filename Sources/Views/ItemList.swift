@@ -112,7 +112,7 @@ private struct ItemRow: View {
                         if measuring { ProgressView().controlSize(.mini) }
                         Text(size.text)
                             .monospacedDigit()
-                            .foregroundStyle(measuring || unknown ? .tertiary : .secondary)
+                            .foregroundStyle(measuring && !unknown ? .tertiary : .secondary)
                     }
                     ShareBar(share: share, color: color)
                         .opacity(unknown ? 0 : 1)
