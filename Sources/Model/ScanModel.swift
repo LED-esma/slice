@@ -22,10 +22,28 @@ import Observation
     /// Size and free space, in bytes, of the volume that holds the root.
     private(set) var volumeTotal: Int64 = 0
     private(set) var volumeFree: Int64 = 0
+    /// Protected folders the scan left closed (status `.notScanned`).
+    private(set) var notScannedCount = 0
+    /// A hint only (see `checkFullDiskAccess`). When true, nothing is left closed.
+    private(set) var hasFullDiskAccess = false
+    /// Where a scan can start: the startup disk, the home folder, other local volumes. `refreshPlaces()` fills it.
+    private(set) var places: [Place] = []
+    /// Folders being scanned on request.
+    private var measuring: Set<ObjectIdentifier> = []
 
     var canUndoTrash: Bool { !trashed.isEmpty }
     var lastTrashedName: String? { trashed.last?.node.name }
 
+    /// Prints every folder the scanner opens to stderr (`--trace-opens`).
+    @ObservationIgnored let traceOpens: Bool
+    /// Nil means the real list for this user, read when each scan starts.
+    @ObservationIgnored private let protectedList: ProtectedFolders?
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let probe: (() -> Bool)?
+    /// The protected folders of the current scan, minus those the user allowed.
+    @ObservationIgnored private var scanProtected = ProtectedFolders.none
+    /// Scans of single folders the user asked for, by node.
+    @ObservationIgnored private var onRequest: [ObjectIdentifier: (job: ScanJob, poller: Task<Void, Never>)] = [:]
     @ObservationIgnored private var job: ScanJob?
     @ObservationIgnored private var poller: Task<Void, Never>?
     /// The root's direct children, in the order the scanner reported them.
@@ -44,17 +62,29 @@ import Observation
     /// How often a running scan shows its progress.
     static let refreshInterval: Duration = .milliseconds(200)
 
+    /// Tests pass their own protected folders, saved settings and Full Disk Access answer, so they never
+    /// touch the real ones. The app uses the defaults.
+    init(protected: ProtectedFolders? = nil, defaults: UserDefaults = .standard,
+         fullDiskAccessProbe: (() -> Bool)? = nil, traceOpens: Bool = false) {
+        protectedList = protected
+        self.defaults = defaults
+        probe = fullDiskAccessProbe
+        self.traceOpens = traceOpens
+    }
+
     /// Starts scanning `url`, stopping any scan already running.
     func scan(_ url: URL) {
         cancel()
         let rootURL = url.standardizedFileURL.resolvingSymlinksInPath()
-        let job = ScanJob(rootPath: rootURL.path)
+        scanProtected = protectedFolders(below: rootURL.path)
+        let job = ScanJob(rootPath: rootURL.path, protected: scanProtected, traceOpens: traceOpens)
         self.job = job
         root = FileNode(root: rootURL)
         topLevel = []
         pending = []
         scannedCount = 0
         unreadableCount = 0
+        notScannedCount = 0
         currentPath = rootURL.path
         state = .scanning
         revision += 1
@@ -70,19 +100,75 @@ import Observation
         }
     }
 
-    /// Stops a running scan. What was measured so far stays on screen.
+    /// Stops a running scan, and any folder being scanned on request. What was measured so far stays on screen.
     func cancel() {
         job?.cancel()
         job = nil
         poller?.cancel()
         poller = nil
         pending = []
+        for request in onRequest.values {
+            request.job.cancel()
+            request.poller.cancel()
+        }
+        onRequest = [:]
+        measuring = []
         if state == .scanning { state = .idle }
+    }
+
+    /// Scans one folder the scan left closed (or could not read), because the user asked for it.
+    /// macOS may show its dialog for that folder now. While it runs, `isMeasuring(node)` is true.
+    /// When it is done the folder is filled in place; if it can't be read it becomes `.unreadable`.
+    /// Throws while a full scan runs.
+    func scanDeferred(_ node: FileNode) throws {
+        if let refusal = AllowedFolders.refusal(for: node, root: root, scanning: state == .scanning) { throw refusal }
+        let id = ObjectIdentifier(node)
+        guard node.status != .scanned, onRequest[id] == nil else { return }
+        let job = ScanJob(rootPath: node.path, protected: scanProtected, traceOpens: traceOpens)
+        measuring.insert(id)
+        DispatchQueue.global(qos: .userInitiated).async { job.run() }
+        let poller = Task { [weak self] in
+            var topLevel: [FileNode] = []
+            var finished: [(index: Int, node: FileNode)] = []
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.refreshInterval)
+                guard let self, self.onRequest[id]?.job === job, !Task.isCancelled else { return }
+                let update = job.take()
+                if let nodes = update.topLevel { topLevel = nodes }
+                finished += update.finished
+                guard update.outcome != nil else { continue }
+                self.endRequest(node, update: update, topLevel: topLevel, finished: finished)
+                return
+            }
+        }
+        onRequest[id] = (job, poller)
+    }
+
+    /// Whether `node` is being scanned on request.
+    func isMeasuring(_ node: FileNode) -> Bool {
+        measuring.contains(ObjectIdentifier(node))
+    }
+
+    /// Reads the Full Disk Access hint again. Called at launch and when a scan that could leave folders closed starts.
+    func checkFullDiskAccess() {
+        hasFullDiskAccess = probe?() ?? Self.probeFullDiskAccess(trace: traceOpens)
+    }
+
+    /// Opens Privacy & Security > Full Disk Access in System Settings. Returns false when macOS would not open it.
+    /// Limit: on the newest macOS this link may stop at Privacy & Security, so the window names the pane in words too.
+    func openFullDiskAccessSettings() -> Bool {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") else { return false }
+        return NSWorkspace.shared.open(url)
+    }
+
+    /// Lists the places a scan can start from again.
+    func refreshPlaces() {
+        places = Places.list(volumes: Places.mountedVolumes(), home: FileManager.default.homeDirectoryForCurrentUser)
     }
 
     /// Moves `node` to the Trash and takes it out of the tree. `undoTrash()` puts it back.
     func trash(_ node: FileNode) throws {
-        if let refusal = TrashRules.refusal(for: node, root: root, pending: pending) { throw refusal }
+        if let refusal = TrashRules.refusal(for: node, root: root, pending: pending.union(measuring)) { throw refusal }
         guard let parent = node.parent else { throw SliceError(message: "\(node.name) is no longer in this scan.") }
         let original = node.url
         // Limit: a file swapped for another of the same name and kind since the scan is not detected.
@@ -128,7 +214,7 @@ import Observation
         // The tree may be from a newer scan, so find the old folder by path. If this tree does not show it,
         // the item is back on disk only.
         // Limit: the subtree keeps the sizes measured before the trash; Scan Again picks up later changes.
-        if let folder = TrashRules.putBackFolder(for: last.original.path, root: root, pending: pending,
+        if let folder = TrashRules.putBackFolder(for: last.original.path, root: root, pending: pending.union(measuring),
                                                  scanning: state == .scanning) {
             folder.insert(last.node)
             revision += 1
@@ -147,7 +233,7 @@ import Observation
         if let nodes = update.topLevel {
             topLevel = nodes
             root.setChildren(nodes)
-            pending = Set(nodes.filter(\.isDirectory).map(ObjectIdentifier.init))
+            pending = Set(nodes.filter { $0.isDirectory && $0.status != .notScanned }.map(ObjectIdentifier.init))
         }
         for (index, copy) in update.finished where index < topLevel.count {
             topLevel[index].adopt(copy)
@@ -159,6 +245,7 @@ import Observation
         }
         scannedCount = update.scannedCount
         unreadableCount = update.unreadableCount
+        notScannedCount = update.notScannedCount
         currentPath = update.currentPath
 
         switch update.outcome {
@@ -180,6 +267,74 @@ import Observation
             poller = nil
             pending = []
             return true
+        }
+        return false
+    }
+
+    /// Puts the result of a scan on request into the tree.
+    private func endRequest(_ node: FileNode, update: ScanJob.Update, topLevel: [FileNode],
+                            finished: [(index: Int, node: FileNode)]) {
+        onRequest[ObjectIdentifier(node)] = nil
+        measuring.remove(ObjectIdentifier(node))
+        // Trashed, or replaced by a new scan, while it was measured.
+        guard let root, node.topmost === root else { return }
+        let was = node.status
+        switch update.outcome {
+        case .done:
+            for (index, copy) in finished where index < topLevel.count { topLevel[index].adopt(copy) }
+            let measured = FileNode(name: node.name, isDirectory: true, size: 0)
+            measured.setChildren(topLevel)
+            measured.finish()
+            node.fill(from: measured)
+            scannedCount += update.scannedCount
+            unreadableCount += update.unreadableCount + (was == .unreadable ? -1 : 0)
+            notScannedCount += update.notScannedCount
+            if was == .notScanned { remember(node.path) }
+        case .failed:
+            guard was == .notScanned else { return }
+            node.mark(.unreadable)
+            unreadableCount += 1
+        case .cancelled, nil:
+            return
+        }
+        if was == .notScanned { notScannedCount -= 1 }
+        revision += 1
+    }
+
+    /// Saves that the user scanned the protected folder at `path`, so later scans enter it without asking.
+    private func remember(_ path: String) {
+        var saved = AllowedFolders.read(defaults.object(forKey: AllowedFolders.key))
+        saved.insert(path)
+        defaults.set(saved.sorted(), forKey: AllowedFolders.key)
+        scanProtected.allowed.insert(path)
+    }
+
+    /// The protected folders a scan of `root` must leave closed: none when it can't reach any, when the root
+    /// is one of them or inside one, or with Full Disk Access.
+    private func protectedFolders(below root: String) -> ProtectedFolders {
+        var list = protectedList ?? ProtectedFolders.standard(
+            home: FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path,
+            volumes: Places.guardedVolumePaths(Places.mountedVolumes()))
+        guard list.mayDefer(below: root), !list.encloses(root) else { return .none }
+        checkFullDiskAccess()
+        if hasFullDiskAccess { return .none }
+        list.allowed = AllowedFolders.read(defaults.object(forKey: AllowedFolders.key))
+        return list
+    }
+
+    /// A hint, not a fact: Apple offers no API for this. Opens a folder that only Full Disk Access unlocks:
+    /// success means yes, a permission error means no, missing means unknown and reads as no.
+    /// macOS refuses these folders silently, with no dialog.
+    private nonisolated static func probeFullDiskAccess(trace: Bool) -> Bool {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        for path in [home + "/Library/Safari", home + "/Library/Mail"] {
+            if trace { FileHandle.standardError.write(Data("Slice probes \(path)\n".utf8)) }
+            let fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            if fd >= 0 {
+                close(fd)
+                return true
+            }
+            if errno == EPERM || errno == EACCES { return false }
         }
         return false
     }
