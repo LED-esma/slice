@@ -100,6 +100,14 @@ final class RulesTests: XCTestCase {
 
     private let protected = ProtectedFolders.standard(home: "/Users/me", volumes: ["/Volumes/USB"])
 
+    func testProtectedFoldersIgnoreHowAccentsAreSpelled() {
+        let composed = "/Users/jos\u{E9}", decomposed = "/Users/jose\u{301}"
+        let rules = ProtectedFolders.standard(home: composed, volumes: [])
+        XCTAssertTrue(rules.contains(decomposed + "/Documents"))
+        XCTAssertTrue(rules.contains(composed + "/Documents"))
+        XCTAssertTrue(ProtectedFolders.standard(home: decomposed, volumes: []).contains(composed + "/Desktop"))
+    }
+
     func testProtectedFoldersMatchWholeNames() {
         XCTAssertTrue(protected.contains("/Users/me/Documents"))
         XCTAssertFalse(protected.contains("/Users/me/Documents2"), "a name that only starts the same")

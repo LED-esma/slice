@@ -34,6 +34,18 @@ enum Wording {
         }
     }
 
+    /// Whether a dropped item is a folder Slice can scan: a local folder, not a file or a web address.
+    static func canScanDropped(isFileURL: Bool, isDirectory: Bool?) -> Bool {
+        isFileURL && isDirectory == true
+    }
+
+    /// The window title: the startup disk's name for a whole-disk scan (whose root is "/"), else the root's name.
+    static func windowTitle(rootName: String?, places: [Place]) -> String {
+        guard let rootName else { return "Slice" }
+        guard rootName == "/" else { return rootName }
+        return places.first { $0.kind == .startupDisk }?.name ?? rootName
+    }
+
     /// How full a disk is: the used share for its bar, and the same in words.
     struct Capacity: Equatable {
         let used: Double

@@ -66,13 +66,14 @@ import Observation
 
     /// Set by Back: the tree it left (nil after a failed scan). The start screen shows until a new scan replaces it.
     private var leftScan: LeftScan?
-    private struct LeftScan: Equatable { let root: ObjectIdentifier? }
+    /// Weak: the old tree is freed when a new scan replaces it, and a later root could reuse its address.
+    private struct LeftScan { weak var root: FileNode? }
 
     init(model: ScanModel) { self.model = model }
 
     /// Whether the window shows the start screen: nothing scanned yet, or Back was pressed.
     var showsStart: Bool {
-        if let leftScan { return leftScan.root == model.root.map(ObjectIdentifier.init) }
+        if let leftScan { return leftScan.root === model.root }
         return model.root == nil && model.state == .idle
     }
 
@@ -276,8 +277,9 @@ import Observation
 
     /// Scans a folder dropped on the window. Returns false for anything else, so the drag springs back.
     func scanDropped(_ urls: [URL]) -> Bool {
-        guard let url = urls.first, url.isFileURL,
-              (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { return false }
+        guard let url = urls.first,
+              Wording.canScanDropped(isFileURL: url.isFileURL,
+                                     isDirectory: (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory) else { return false }
         scan(url)
         return true
     }
@@ -286,7 +288,7 @@ import Observation
     func goToStart() {
         model.cancel()
         dismissNotice()
-        leftScan = LeftScan(root: model.root.map(ObjectIdentifier.init))
+        leftScan = LeftScan(root: model.root)
         kept = nil
         keptCache = nil
         selected = nil

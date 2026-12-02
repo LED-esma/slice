@@ -123,7 +123,7 @@ struct ProtectedFolders: Sendable, Equatable {
 
     /// The form paths are compared in.
     private static func key(_ path: String) -> String {
-        path.lowercased()
+        path.precomposedStringWithCanonicalMapping.lowercased()
     }
 
     private static func normalized(_ path: String) -> String {

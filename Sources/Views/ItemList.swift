@@ -9,7 +9,7 @@ struct ItemList: View {
     var body: some View {
         let _ = model.revision
         let focus = browser.focus
-        let children = SunburstLayout.biggestFirst(focus?.children ?? [])
+        let children = SunburstLayout.listOrder(focus?.children ?? [])
         if children.isEmpty {
             empty
         } else {

@@ -99,6 +99,13 @@ enum SunburstLayout {
             .map(\.element)
     }
 
+    /// The list's order: folders not scanned yet first, by name, then the rest biggest first.
+    static func listOrder(_ nodes: [FileNode]) -> [FileNode] {
+        let closed = nodes.filter { $0.status == .notScanned }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        return closed + biggestFirst(nodes.filter { $0.status != .notScanned })
+    }
+
     /// Arcs for `base` in the center, `rings` deep.
     ///
     /// With `detail` (a folder somewhere below `base`), the arcs inside `detail` are laid out as finely
