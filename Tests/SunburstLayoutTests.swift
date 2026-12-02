@@ -187,6 +187,131 @@ final class SunburstLayoutTests: XCTestCase {
         XCTAssertEqual(morph.arc(ring: 0, fraction: 0.9, in: new, at: 1)?.node?.name, "b")
         XCTAssertNil(ArcMorph(from: new, to: new), "nothing moved, nothing to animate")
     }
+
+    // MARK: Colors that stay put
+
+    private func hues(_ arcs: [SunArc]) -> [String: Double] {
+        var result: [String: Double] = [:]
+        for arc in arcs where arc.depth == 0 && !arc.tone.neutral { result[arc.node!.name] = arc.tone.hue }
+        return result
+    }
+
+    private func folders(_ sizes: [Int64]) -> [FileNode] {
+        sizes.enumerated().map { folder("f\($0.offset)", [file("x", $0.element)]) }
+    }
+
+    func testAnItemKeepsItsColorWhenASiblingIsTrashedAndPutBack() {
+        let colors = ColorBook()
+        let base = root(folders([500, 300, 200, 100, 80, 60]))
+        let before = hues(SunburstLayout.arcs(base: base, colors: colors))
+        let biggest = base.children[0]
+        base.remove(biggest)
+        let after = hues(SunburstLayout.arcs(base: base, colors: colors))
+        XCTAssertEqual(after.count, before.count - 1)
+        for (name, hue) in after { XCTAssertEqual(hue, before[name], "\(name) changed color after a trash") }
+        base.insert(biggest)
+        XCTAssertEqual(hues(SunburstLayout.arcs(base: base, colors: colors)), before, "undo puts every color back")
+    }
+
+    func testAnItemKeepsItsColorWhenSizesReorder() {
+        let colors = ColorBook()
+        let small = folder("small", [file("x", 10)]), big = folder("big", [file("y", 90)])
+        let before = hues(SunburstLayout.arcs(base: root([big, small]), colors: colors))
+        // A fresh tree where "small" is now the biggest, as a scan finds it later.
+        let grown = root([folder("small", [file("x", 200)]), folder("big", [file("y", 90)])])
+        XCTAssertEqual(hues(SunburstLayout.arcs(base: grown, colors: colors)), before)
+    }
+
+    func testTheSameFolderScannedAgainGetsTheSameColors() {
+        let colors = ColorBook()
+        let first = hues(SunburstLayout.arcs(base: root(folders([500, 300, 200, 100, 80])), colors: colors))
+        // New FileNode objects with the same names, while the new scan is still running.
+        let again = root(folders([20, 300, 5, 100, 80]))
+        let during = hues(SunburstLayout.arcs(base: again, colors: colors, remember: false))
+        for (name, hue) in during { XCTAssertEqual(hue, first[name], "\(name) changed color while scanning again") }
+        XCTAssertEqual(hues(SunburstLayout.arcs(base: root(folders([500, 300, 200, 100, 80])), colors: colors)), first)
+    }
+
+    func testColorsGivenWhileScanningAreDecidedByTheFinalSizes() {
+        let colors = ColorBook()
+        // Mid-scan the last folder looks small; the colors given then are not kept.
+        _ = SunburstLayout.arcs(base: root([folder("a", [file("x", 50)]), folder("b", [file("y", 40)])]),
+                                colors: colors, remember: false)
+        let done = hues(SunburstLayout.arcs(base: root([folder("b", [file("y", 400)]), folder("a", [file("x", 50)])]),
+                                            colors: colors))
+        XCTAssertEqual(done["b"], ColorBook.hues[0], "the biggest folder at the end gets the first color")
+    }
+
+    func testTheLargerChildrenAllGetClearlyDifferentHues() {
+        func distance(_ a: Double, _ b: Double) -> Double { let d = abs(a - b); return min(d, 1 - d) }
+        let palette = ColorBook.hues
+        for i in palette.indices { for j in palette.indices where j > i {
+            XCTAssertGreaterThanOrEqual(distance(palette[i], palette[j]), ColorBook.minimumDistance - 1e-9)
+        } }
+        XCTAssertGreaterThanOrEqual(ColorBook.minimumDistance, 0.08, "at least 29 degrees apart")
+
+        // Fourteen folders like the tester's: the biggest ones never share a hue, whatever was trashed before.
+        let colors = ColorBook()
+        let base = root(folders((0..<14).map { 1_000 - Int64($0) * 60 }))
+        _ = SunburstLayout.arcs(base: base, colors: colors)
+        base.remove(base.children[2])
+        let arcs = SunburstLayout.arcs(base: base, colors: colors).filter { $0.depth == 0 }
+        let top = arcs.prefix(palette.count - 1).map(\.tone.hue)
+        XCTAssertEqual(Set(top).count, top.count, "the larger direct children all differ")
+        for biggest in arcs.prefix(2) {
+            XCTAssertEqual(arcs.filter { $0.tone.hue == biggest.tone.hue }.count, 1,
+                           "a repeat never borrows the hue of \(biggest.node!.name), one of the biggest")
+        }
+        for (a, b) in zip(arcs, arcs.dropFirst()) {
+            XCTAssertGreaterThanOrEqual(distance(a.tone.hue, b.tone.hue), ColorBook.minimumDistance - 1e-9,
+                                        "\(a.node!.name) and \(b.node!.name) sit side by side")
+        }
+    }
+
+    func testEveryArcStandsOutFromTheWindowInLightAndDark() {
+        func luminance(_ c: (red: Double, green: Double, blue: Double)) -> Double {
+            func linear(_ v: Double) -> Double { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+            return 0.2126 * linear(c.red) + 0.7152 * linear(c.green) + 0.0722 * linear(c.blue)
+        }
+        func contrast(_ a: Double, _ b: Double) -> Double { (max(a, b) + 0.05) / (min(a, b) + 0.05) }
+        let white = 1.0, darkWindow = luminance((0.15, 0.15, 0.15))
+        for level in 0..<SunburstLayout.rings {
+            var tones = ColorBook.hues.map { Tone(hue: $0, level: level, neutral: false) }
+            tones.append(.neutral(level))
+            for tone in tones {
+                XCTAssertGreaterThanOrEqual(contrast(luminance(tone.rgb(dark: false)), white), 1.6, "\(tone) light")
+                XCTAssertGreaterThanOrEqual(contrast(luminance(tone.rgb(dark: true)), darkWindow), 2.2, "\(tone) dark")
+            }
+        }
+    }
+
+    // MARK: The window around the chart
+
+    @MainActor func testHoverCountsOnlyWhileTheWindowIsKey() {
+        let browser = Browser(model: ScanModel())
+        let row = file("row", 10)
+        browser.pointer(inRow: row, inside: true)
+        XCTAssertNil(browser.hovered, "a background window does not follow the pointer")
+        browser.windowIsKey = true
+        XCTAssertEqual(browser.hovered, .node(row), "becoming key picks up the row under the pointer")
+        browser.windowIsKey = false
+        XCTAssertNil(browser.hovered, "losing key clears it")
+        browser.pointer(inRow: row, inside: false)
+        browser.windowIsKey = true
+        XCTAssertNil(browser.hovered, "the pointer left while the window was in the background")
+    }
+
+    @MainActor func testAFolderIsFoundAgainByPathInANewTree() {
+        let deep = folder("deep", [file("item", 10)])
+        let base = root([folder("a", [deep]), file("b", 5)])
+        XCTAssertTrue(Browser.node(at: "/tmp/root/a/deep/item", in: base) === deep.children[0])
+        XCTAssertTrue(Browser.node(at: "/tmp/root/a/deep", in: base) === deep)
+        XCTAssertTrue(Browser.node(at: "/tmp/root", in: base) === base)
+        XCTAssertNil(Browser.node(at: "/tmp/root/a/gone", in: base))
+        XCTAssertTrue(Browser.node(at: "/tmp/root/a/deep/gone", in: base, orDeepestFound: true) === deep,
+                      "while scanning, the deepest folder the new tree has so far")
+        XCTAssertNil(Browser.node(at: "/elsewhere/a", in: base))
+    }
 }
 
 private func XCTAssertEqual(_ a: [Double], _ b: [Double], accuracy: Double, file: StaticString = #filePath, line: UInt = #line) {

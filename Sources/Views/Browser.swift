@@ -25,7 +25,12 @@ import Observation
 
     let model: ScanModel
     private var focusNode: FileNode?
-    var selected: FileNode?
+    private var selectedNode: FileNode?
+    /// The selected item. After Scan Again it is the item at the same path in the new tree, once that arrives.
+    var selected: FileNode? {
+        get { selectedNode ?? kept.flatMap { _ in keptPlaces().selected } }
+        set { selectedNode = newValue; kept?.selected = nil }
+    }
     var hovered: Hover? {
         didSet {
             hoveredCopy = hovered
@@ -41,13 +46,57 @@ import Observation
     /// Copy of `hovered` that the list body can read without subscribing to it.
     @ObservationIgnored private var hoveredCopy: Hover?
     @ObservationIgnored private var marks: [ObjectIdentifier: HoverMark] = [:]
+    /// Every item's color for the whole session, by path.
+    @ObservationIgnored private let colors = ColorBook()
+    /// Where Scan Again was pressed: the zoomed folder and the selection, found again by path in the new tree.
+    private var kept: (focus: String?, selected: String?)?
+    @ObservationIgnored private var keptCache: (key: [AnyHashable], focus: FileNode?, selected: FileNode?)?
+    /// The list row under the pointer, even while hover does not count. Taken up when the window becomes key.
+    @ObservationIgnored private var rowUnderPointer: FileNode?
+
+    /// Hover counts only while the window is key: a covered or background window does not follow the pointer.
+    @ObservationIgnored var windowIsKey = false {
+        didSet {
+            guard windowIsKey != oldValue else { return }
+            hovered = windowIsKey ? rowUnderPointer.map(Hover.node) : nil
+        }
+    }
 
     init(model: ScanModel) { self.model = model }
 
     /// The folder in the center: the zoomed folder while it belongs to the current scan, else the root.
     var focus: FileNode? {
         if let focusNode, let root = model.root, focusNode.topmost === root { return focusNode }
+        if kept != nil, let found = keptPlaces().focus { return found }
         return model.root
+    }
+
+    /// The kept folder and selection in the current tree, looked up once per change of tree.
+    private func keptPlaces() -> (focus: FileNode?, selected: FileNode?) {
+        guard let kept, let root = model.root else { return (nil, nil) }
+        let key: [AnyHashable] = [ObjectIdentifier(root), model.revision]
+        if let keptCache, keptCache.key == key { return (keptCache.focus, keptCache.selected) }
+        // While the scan runs, stay as deep along the kept path as the new tree already reaches.
+        let scanning = model.state == .scanning
+        let found = (focus: kept.focus.flatMap { Browser.node(at: $0, in: root, orDeepestFound: scanning) },
+                     selected: kept.selected.flatMap { Browser.node(at: $0, in: root) })
+        keptCache = (key, found.focus, found.selected)
+        return found
+    }
+
+    /// The node at `path` in the tree under `root`, if the scan has reached it. With `orDeepestFound`,
+    /// the deepest folder on that path the tree has so far (at least `root`).
+    static func node(at path: String, in root: FileNode, orDeepestFound: Bool = false) -> FileNode? {
+        let base = root.path
+        guard path.hasPrefix(base) else { return nil }
+        var node = root
+        for name in path.dropFirst(base.count).split(separator: "/") {
+            guard let child = node.children.first(where: { $0.name == name }) else {
+                return orDeepestFound ? node : nil
+            }
+            node = child
+        }
+        return node
     }
 
     var canGoUp: Bool { focus?.parent != nil && focus !== model.root }
@@ -72,7 +121,8 @@ import Observation
         guard let focus else { return ([], [:]) }
         let key: [AnyHashable] = [ObjectIdentifier(focus), model.revision, model.state == .scanning]
         if let cache, cache.key == key { return (cache.arcs, cache.tones) }
-        let arcs = SunburstLayout.arcs(base: focus, isMeasuring: isMeasuring)
+        let arcs = SunburstLayout.arcs(base: focus, isMeasuring: isMeasuring, colors: colors,
+                                       remember: model.state != .scanning)
         var tones: [ObjectIdentifier: Tone] = [:]
         for arc in arcs where arc.depth == 0 {
             if let node = arc.node { tones[ObjectIdentifier(node)] = arc.tone }
@@ -82,6 +132,23 @@ import Observation
     }
 
     /// The hover flag for one list row.
+    /// The pointer went into or out of a list row.
+    func pointer(inRow node: FileNode, inside: Bool) {
+        if inside {
+            rowUnderPointer = node
+            if windowIsKey { hovered = .node(node) }
+        } else if rowUnderPointer === node {
+            rowUnderPointer = nil
+            if hovered == .node(node) { hovered = nil }
+        }
+    }
+
+    /// Arcs for a zoom between `base` and `detail`, colored like every other layout.
+    func zoomArcs(base: FileNode, detail: FileNode) -> [SunArc] {
+        SunburstLayout.arcs(base: base, detail: detail, isMeasuring: isMeasuring, colors: colors,
+                            remember: model.state != .scanning)
+    }
+
     func hoverMark(for node: FileNode) -> HoverMark {
         let id = ObjectIdentifier(node)
         if let mark = marks[id] { return mark }
@@ -103,6 +170,7 @@ import Observation
         let goingUp = focus.map { SunburstLayout.generations(from: node, to: $0) != nil } ?? false
         let from = focus
         focusNode = node
+        kept = nil
         hovered = nil
         marks = [:]
         // Going up selects the folder you came from, the way Finder does.
@@ -162,14 +230,22 @@ import Observation
         scan(url)
     }
 
+    /// Scans the same folder again, staying zoomed where you were with the same item selected
+    /// once the new tree has them; otherwise the scanned folder is shown.
     func scanAgain() {
-        if let url = model.root?.url { scan(url) }
+        guard let url = model.root?.url else { return }
+        let place = (focus: focus.flatMap { $0 === model.root ? nil : $0.path }, selected: selected?.path)
+        scan(url)
+        kept = place
     }
 
     private func scan(_ url: URL) {
         dismissNotice()
+        kept = nil
+        keptCache = nil
         selected = nil
         hovered = nil
+        rowUnderPointer = nil
         marks = [:]
         focusNode = nil
         model.scan(url)

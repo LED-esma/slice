@@ -21,13 +21,7 @@ struct ItemList: View {
                             tone: tones[ObjectIdentifier(node)] ?? .neutral(0), isFolder: node.isDirectory,
                             measuring: browser.isMeasuring(node), hover: browser.hoverMark(for: node))
                         .tag(ObjectIdentifier(node))
-                        .onHover { inside in
-                            if inside {
-                                browser.hovered = .node(node)
-                            } else if browser.hovered == .node(node) {
-                                browser.hovered = nil
-                            }
-                        }
+                        .onHover { inside in browser.pointer(inRow: node, inside: inside) }
                 }
             }
             .listStyle(.inset)

@@ -46,6 +46,7 @@ struct SunburstView: View {
                          now: timeline.date)
                 }
             }
+            .background { KeyWindowWatcher { isKey, point in keyChanged(isKey, pointer: point, geometry: geometry) } }
             .overlay {
                 // Under the pointer while it is on the chart; otherwise what the menus act on.
                 CenterLabel(shown: (pointerInChart ? hovered : nil) ?? target.map(Browser.Hover.node),
@@ -94,7 +95,22 @@ struct SunburstView: View {
         }
     }
 
+    /// The window became key (hover picks up from where the pointer really is) or stopped being key.
+    private func keyChanged(_ isKey: Bool, pointer point: CGPoint?, geometry: RingGeometry) {
+        browser.windowIsKey = isKey
+        if isKey, let point {
+            hover(at: point, geometry: geometry)
+        } else {
+            // Leaves a list row's hover alone: that is the list's.
+            pointer.point = nil
+            if pointerInChart { pointerInChart = false }
+            if overCenter { overCenter = false }
+        }
+    }
+
     private func hover(at point: CGPoint?, geometry: RingGeometry) {
+        // A covered or background window keeps getting pointer moves; they do not count.
+        let point = browser.windowIsKey ? point : nil
         pointer.point = point
         pointer.geometry = geometry
         if pointerInChart != (point != nil) { pointerInChart = point != nil }
@@ -180,7 +196,9 @@ struct SunburstView: View {
         guard !reduceMotion, previousKey != nil else { transition = nil; return }
         let now = Date()
         if old.focus != new.focus {
-            transition = zoomTransition(arcs: arcs, now: now)
+            // A zoom you asked for animates; a new center that comes with new scan data (Scan Again finding
+            // your folder again) is simply shown.
+            transition = old.revision == new.revision ? zoomTransition(arcs: arcs, now: now) : nil
         } else if old.revision != new.revision || old.scanning != new.scanning {
             // Live scan updates glide quickly; a trash or undo takes the full beat.
             transition = ArcMorph(from: previous, to: arcs).map {
@@ -208,7 +226,7 @@ struct SunburstView: View {
         else if let up { (upper, lower, steps) = (newFocus, oldFocus, up) }
         else { return nil }
         guard steps > 0 else { return nil }
-        let combined = SunburstLayout.arcs(base: upper, detail: lower, isMeasuring: browser.isMeasuring)
+        let combined = browser.zoomArcs(base: upper, detail: lower)
         guard let lowerArc = combined.first(where: { $0.node === lower }) else { return nil }
         let inner = ChartWindow(start: lowerArc.start, end: lowerArc.end, shift: Double(steps))
         let outer = ChartWindow()
@@ -423,6 +441,44 @@ private struct RightClickCatcher: NSViewRepresentable {
         override func menu(for event: NSEvent) -> NSMenu? {
             menuAt?(convert(event.locationInWindow, from: nil))
         }
+    }
+}
+
+/// Tells the chart when its window becomes key or stops being key (also when the app goes to the
+/// background), with where the pointer is in the chart's own coordinates when it is over it.
+private struct KeyWindowWatcher: NSViewRepresentable {
+    let changed: (Bool, CGPoint?) -> Void
+
+    func makeNSView(context: Context) -> WatcherView { WatcherView() }
+    func updateNSView(_ view: WatcherView, context: Context) { view.changed = changed }
+
+    final class WatcherView: NSView {
+        var changed: ((Bool, CGPoint?) -> Void)?
+        private var observers: [NSObjectProtocol] = []
+        override var isFlipped: Bool { true }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            guard let window else { return }
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) {
+                    [weak self] _ in MainActor.assumeIsolated { self?.report() }
+                })
+            }
+            DispatchQueue.main.async { [weak self] in self?.report() }
+        }
+
+        private func report() {
+            guard let window else { return }
+            let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            changed?(window.isKeyWindow, bounds.contains(point) ? point : nil)
+        }
+
+        deinit { observers.forEach(NotificationCenter.default.removeObserver) }
     }
 }
 
