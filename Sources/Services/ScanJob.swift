@@ -62,7 +62,7 @@ final class ScanJob: @unchecked Sendable {
     }
 
     private func walkRoot() -> Outcome {
-        // Never download iCloud files that are only in the cloud just to measure them.
+        // A scan must never download iCloud-only files; this setting is process-wide, so it covers every worker thread.
         setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
 
         var info = stat()
@@ -79,7 +79,9 @@ final class ScanJob: @unchecked Sendable {
 
         let entries: [Entry]
         switch Self.readFolder(rootPath, isCancelled: { self.isCancelled }) {
-        case .success(let list): entries = list
+        case .success(let listing):
+            entries = listing.entries
+            lock.withLock { pending.unreadableCount += listing.unreadable }
         case .failure(let code): return .failed(.cannotScan(rootPath, errno: code.rawValue))
         }
 
@@ -117,8 +119,11 @@ final class ScanJob: @unchecked Sendable {
     private func walk(_ node: FileNode, path: String, top: Int) {
         if isCancelled { return }
         let entries: [Entry]
+        let unreadable: Int
         switch Self.readFolder(path, isCancelled: { self.isCancelled }) {
-        case .success(let list): entries = list
+        case .success(let listing):
+            entries = listing.entries
+            unreadable = listing.unreadable
         case .failure:
             lock.withLock { pending.unreadableCount += 1 }
             return
@@ -144,6 +149,7 @@ final class ScanJob: @unchecked Sendable {
             let sofar = progress[top] ?? (0, 0)
             progress[top] = (sofar.size + bytes, sofar.files + files)
             pending.scannedCount += entries.count
+            pending.unreadableCount += unreadable
             pending.currentPath = path
         }
 
@@ -185,9 +191,15 @@ final class ScanJob: @unchecked Sendable {
 
     struct ReadError: Error { let rawValue: Int32 }
 
+    /// One folder's entries, plus how many entries could not be read and were left out.
+    struct Listing {
+        var entries: [Entry] = []
+        var unreadable = 0
+    }
+
     /// Lists one folder with getattrlistbulk: one system call returns many entries with their sizes.
     /// Symlinks are never followed (O_NOFOLLOW, and their own size is what gets reported).
-    static func readFolder(_ path: String, isCancelled: () -> Bool) -> Result<[Entry], ReadError> {
+    static func readFolder(_ path: String, isCancelled: () -> Bool) -> Result<Listing, ReadError> {
         let fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { return .failure(ReadError(rawValue: errno)) }
         defer { close(fd) }
@@ -210,12 +222,12 @@ final class ScanJob: @unchecked Sendable {
         let buffer = UnsafeMutableRawPointer.allocate(byteCount: bufferSize, alignment: 8)
         defer { buffer.deallocate() }
 
-        var entries: [Entry] = []
+        var listing = Listing()
         while true {
-            if isCancelled() { return .success(entries) }
+            if isCancelled() { return .success(listing) }
             let count = getattrlistbulk(fd, &request, buffer, bufferSize, 0)
             if count < 0 { return .failure(ReadError(rawValue: errno)) }
-            if count == 0 { return .success(entries) }
+            if count == 0 { return .success(listing) }
 
             var start = buffer
             for _ in 0..<count {
@@ -237,7 +249,10 @@ final class ScanJob: @unchecked Sendable {
                     name = String(cString: (field + Int(ref.attr_dataoffset)).assumingMemoryBound(to: CChar.self))
                     field += MemoryLayout<attrreference_t>.size
                 }
-                if failed != 0 || name.isEmpty { continue }
+                if failed != 0 || name.isEmpty {
+                    listing.unreadable += 1
+                    continue
+                }
                 var device: Int32 = 0
                 if returned.commonattr & devBit != 0 {
                     device = field.loadUnaligned(as: Int32.self)
@@ -269,8 +284,8 @@ final class ScanJob: @unchecked Sendable {
                 case UInt32(VLNK.rawValue): .symlink
                 default: .other
                 }
-                entries.append(Entry(name: name, kind: kind, device: device, inode: inode,
-                                     linkCount: links, allocatedSize: allocated))
+                listing.entries.append(Entry(name: name, kind: kind, device: device, inode: inode,
+                                             linkCount: links, allocatedSize: allocated))
             }
         }
     }
