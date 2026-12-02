@@ -114,10 +114,15 @@ import Observation
         guard Self.kind(at: last.original.path) == nil else {
             throw SliceError(message: "Couldn't put back \(last.node.name). Something with that name is already in its old place.")
         }
+        // If its old folder is gone, make it again so this undo does not block every older one.
+        let folder = last.original.deletingLastPathComponent()
         do {
+            if Self.kind(at: folder.path) == nil {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            }
             try FileManager.default.moveItem(at: last.inTrash, to: last.original)
         } catch {
-            throw SliceError(message: "Couldn't put back \(last.node.name). Its old folder may be gone. It is still in the Trash.")
+            throw SliceError(message: "Couldn't put back \(last.node.name) into \(folder.path). It is still in the Trash.")
         }
         trashed.removeLast()
         // After a new scan the old folder is gone from the tree; the file is back on disk either way.
