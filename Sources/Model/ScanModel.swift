@@ -393,8 +393,11 @@ import Observation
     }
 
     private func readVolumeSpace(of url: URL) {
-        let values = try? url.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey])
+        let values = try? url.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey,
+                                                       .volumeAvailableCapacityKey])
         volumeTotal = Int64(values?.volumeTotalCapacity ?? 0)
-        volumeFree = values?.volumeAvailableCapacityForImportantUsage ?? 0
+        // Disks other than the startup disk often report nothing for "important usage": use the plain figure.
+        let important = values?.volumeAvailableCapacityForImportantUsage ?? 0
+        volumeFree = important > 0 ? important : Int64(values?.volumeAvailableCapacity ?? 0)
     }
 }
