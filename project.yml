@@ -64,6 +64,7 @@ targets:
       - path: Tests
       - path: Sources/Model
       - path: Sources/Services
+      - path: Sources/Views/SunburstLayout.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.forbi.SliceTests
