@@ -93,7 +93,7 @@ private struct ItemRow: View {
                         .truncationMode(.middle)
                     Spacer(minLength: 4)
                     if measuring { ProgressView().controlSize(.mini) }
-                    Text(formatBytes(size))
+                    Text(measuring ? formatBytes(size) : sizeText(size))
                         .monospacedDigit()
                         .foregroundStyle(measuring ? .tertiary : .secondary)
                 }
@@ -110,7 +110,7 @@ private struct ItemRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(isFolder ? "\(name), folder" : name)
-        .accessibilityValue("\(formatBytes(size)), \(share.formatted(.percent.precision(.fractionLength(0))))")
+        .accessibilityValue("\(measuring ? formatBytes(size) : sizeText(size)), \(share.formatted(.percent.precision(.fractionLength(0))))")
     }
 }
 

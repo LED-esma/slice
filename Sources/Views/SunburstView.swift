@@ -370,7 +370,7 @@ private struct CenterLabel: View {
                 .font(.headline)
                 .lineLimit(2)
                 .truncationMode(.middle)
-            Text(formatBytes(size))
+            Text(model.state == .scanning ? formatBytes(size) : sizeText(size))
                 .font(.system(.title2, design: .rounded).weight(.semibold))
                 .monospacedDigit()
             if let detail {
@@ -406,17 +406,26 @@ private struct CenterLabel: View {
         guard let focus else { return nil }
         if shown == nil {
             let files = focus.fileCount
+            if files == 0 { return model.state == .scanning || focus.children.isEmpty ? nil : "No files" }
             return files == 1 ? "1 file" : "\(files.formatted()) files"
         }
-        guard focus.size > 0 else { return nil }
+        guard focus.size > 0, size > 0 else { return nil }
         let share = Double(size) / Double(focus.size)
         return share.formatted(.percent.precision(.fractionLength(share < 0.1 ? 1 : 0)))
     }
 }
 
-/// Bytes in the same units Finder uses.
+/// Bytes in the same units Finder uses, always as a number ("0 KB", never "Zero KB").
 func formatBytes(_ count: Int64) -> String {
-    ByteCountFormatter.string(fromByteCount: count, countStyle: .file)
+    let formatter = ByteCountFormatter()
+    formatter.countStyle = .file
+    formatter.allowsNonnumericFormatting = false
+    return formatter.string(fromByteCount: count)
+}
+
+/// An item's size as it reads next to its name: "Empty" when it holds nothing.
+func sizeText(_ count: Int64) -> String {
+    count == 0 ? "Empty" : formatBytes(count)
 }
 
 /// Catches a right-click (or Control-click) on the chart, so its menu is built for what is drawn under the
