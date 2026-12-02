@@ -26,10 +26,18 @@ import Observation
     let model: ScanModel
     private var focusNode: FileNode?
     var selected: FileNode?
-    var hovered: Hover?
+    var hovered: Hover? {
+        didSet {
+            guard hovered != oldValue else { return }
+            if case .node(let node) = oldValue { marks[ObjectIdentifier(node)]?.on = false }
+            if case .node(let node) = hovered { marks[ObjectIdentifier(node)]?.on = true }
+        }
+    }
     private(set) var notice: Notice?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
-    @ObservationIgnored private var cache: (key: [AnyHashable], arcs: [SunArc])?
+    @ObservationIgnored private var cache: (key: [AnyHashable], arcs: [SunArc], tones: [ObjectIdentifier: Tone])?
+    /// One hover flag per list row, so a hover change redraws the two rows it touches and not the list.
+    @ObservationIgnored private var marks: [ObjectIdentifier: HoverMark] = [:]
 
     init(model: ScanModel) { self.model = model }
 
@@ -41,11 +49,9 @@ import Observation
 
     var canGoUp: Bool { focus?.parent != nil && focus !== model.root }
 
-    /// What the menu bar acts on: the selected item, while it is still in this scan.
-    var target: FileNode? {
-        guard let selected, let root = model.root, selected.topmost === root, selected !== root else { return nil }
-        return selected
-    }
+    /// What the menu bar acts on: the selected item, while it sits inside the folder in the center.
+    /// The chart always marks it and names it in the middle.
+    var target: FileNode? { SunburstLayout.target(selected: selected, focus: focus) }
 
     /// A top-level folder whose size is still being counted.
     func isMeasuring(_ node: FileNode) -> Bool {
@@ -54,18 +60,32 @@ import Observation
     }
 
     /// Arcs for the folder in the center, worked out once per change of folder or tree.
-    func arcs() -> [SunArc] {
-        guard let focus else { return [] }
+    func arcs() -> [SunArc] { layout().arcs }
+
+    /// The colors of the drawn direct children of the folder in the center, worked out with the arcs.
+    func tones() -> [ObjectIdentifier: Tone] { layout().tones }
+
+    private func layout() -> (arcs: [SunArc], tones: [ObjectIdentifier: Tone]) {
+        guard let focus else { return ([], [:]) }
         let key: [AnyHashable] = [ObjectIdentifier(focus), model.revision, model.state == .scanning]
-        if let cache, cache.key == key { return cache.arcs }
+        if let cache, cache.key == key { return (cache.arcs, cache.tones) }
         let arcs = SunburstLayout.arcs(base: focus, isMeasuring: isMeasuring)
-        cache = (key, arcs)
-        return arcs
+        var tones: [ObjectIdentifier: Tone] = [:]
+        for arc in arcs where arc.depth == 0 {
+            if let node = arc.node { tones[ObjectIdentifier(node)] = arc.tone }
+        }
+        cache = (key, arcs, tones)
+        return (arcs, tones)
     }
 
-    /// The color of a direct child of the folder in the center; nil when it is too small to draw.
-    func tone(of node: FileNode) -> Tone? {
-        arcs().first { $0.depth == 0 && $0.node === node }?.tone
+    /// The hover flag for one list row.
+    func hoverMark(for node: FileNode) -> HoverMark {
+        let id = ObjectIdentifier(node)
+        if let mark = marks[id] { return mark }
+        let mark = HoverMark()
+        mark.on = hovered == .node(node)
+        marks[id] = mark
+        return mark
     }
 
     // MARK: Moving around
@@ -81,6 +101,7 @@ import Observation
         let from = focus
         focusNode = node
         hovered = nil
+        marks = [:]
         // Going up selects the folder you came from, the way Finder does.
         if goingUp, var child = from {
             while let parent = child.parent, parent !== node { child = parent }
@@ -143,6 +164,7 @@ import Observation
         dismissNotice()
         selected = nil
         hovered = nil
+        marks = [:]
         focusNode = nil
         model.scan(url)
     }
@@ -161,4 +183,9 @@ import Observation
             self?.notice = nil
         }
     }
+}
+
+/// Whether the pointer is over one list row's item, in the list or in the chart.
+@MainActor @Observable final class HoverMark {
+    var on = false
 }

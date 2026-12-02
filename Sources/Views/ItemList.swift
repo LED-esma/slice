@@ -14,13 +14,12 @@ struct ItemList: View {
             empty(isRoot: focus === model.root)
         } else {
             let total = max(focus?.size ?? 0, 1)
-            let tones = Dictionary(browser.arcs().lazy.filter { $0.depth == 0 && $0.node != nil }
-                .map { (ObjectIdentifier($0.node!), $0.tone) }, uniquingKeysWith: { a, _ in a })
+            let tones = browser.tones()
             List(selection: selection(in: children)) {
                 ForEach(children) { node in
                     ItemRow(name: node.name, size: node.size, share: Double(node.size) / Double(total),
                             tone: tones[ObjectIdentifier(node)] ?? .neutral(0), isFolder: node.isDirectory,
-                            measuring: browser.isMeasuring(node), hovered: browser.hovered == .node(node))
+                            measuring: browser.isMeasuring(node), hover: browser.hoverMark(for: node))
                         .tag(ObjectIdentifier(node))
                         .onHover { inside in
                             if inside {
@@ -83,7 +82,8 @@ private struct ItemRow: View {
     let tone: Tone
     let isFolder: Bool
     let measuring: Bool
-    let hovered: Bool
+    /// Read only here, so a hover change redraws this row and not the list.
+    let hover: HoverMark
 
     var body: some View {
         let (r, g, b) = tone.rgb(dark: colorScheme == .dark)
@@ -112,7 +112,7 @@ private struct ItemRow: View {
         }
         .padding(.vertical, 4)
         .padding(.horizontal, 4)
-        .background(RoundedRectangle(cornerRadius: 6).fill(.primary.opacity(hovered ? 0.07 : 0)))
+        .background(RoundedRectangle(cornerRadius: 6).fill(.primary.opacity(hover.on ? 0.07 : 0)))
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(isFolder ? "\(name), folder" : name)

@@ -138,6 +138,55 @@ final class SunburstLayoutTests: XCTestCase {
         XCTAssertEqual(easeInOut(1), 1)
         XCTAssertEqual(easeInOut(0.5), 0.5, accuracy: 1e-9)
     }
+
+    func testTheActionTargetIsTheSelectionInsideTheCenterFolder() {
+        let deep = file("deep", 10)
+        let inner = folder("inner", [deep])
+        let other = file("other", 5)
+        let base = root([folder("a", [inner]), other])
+        let a = base.children.first { $0.name == "a" }!
+        XCTAssertTrue(SunburstLayout.target(selected: deep, focus: base) === deep, "a deep item is a target")
+        XCTAssertTrue(SunburstLayout.target(selected: other, focus: base) === other)
+        XCTAssertNil(SunburstLayout.target(selected: nil, focus: base))
+        XCTAssertNil(SunburstLayout.target(selected: base, focus: base), "the folder in the center is never the target")
+        XCTAssertNil(SunburstLayout.target(selected: other, focus: a), "outside the center folder, so not drawn")
+        base.remove(other)
+        XCTAssertNil(SunburstLayout.target(selected: other, focus: base), "trashed, so no longer in the tree")
+    }
+
+    func testTheMarkedArcFallsBackToSmallerItemsThenTheNearestDrawnFolder() {
+        let tiny = file("tiny0", 1)
+        let base = root([file("big", 10_000), tiny] + (1..<40).map { file("tiny\($0)", 1) })
+        let arcs = SunburstLayout.arcs(base: base)
+        let big = base.children.first { $0.name == "big" }!
+        XCTAssertTrue(SunburstLayout.markedArc(for: big, in: arcs)?.node === big)
+        XCTAssertEqual(SunburstLayout.markedArc(for: tiny, in: arcs)?.kind, .smaller)
+
+        var leaf: FileNode = file("leaf", 10)
+        for level in (0..<8).reversed() { leaf = folder("f\(level)", [leaf]) }
+        let deepBase = root([leaf])
+        var bottom = deepBase.children[0]
+        while let next = bottom.children.first { bottom = next }
+        let deepArcs = SunburstLayout.arcs(base: deepBase)
+        XCTAssertEqual(SunburstLayout.markedArc(for: bottom, in: deepArcs)?.depth, SunburstLayout.rings - 1,
+                       "too deep to draw: its outermost drawn folder is marked")
+    }
+
+    func testHitTestingDuringAMorphUsesWhereArcsAreDrawnNotWhereTheyEnd() {
+        let base = root([file("a", 50), file("b", 30), file("c", 20)])
+        let old = SunburstLayout.arcs(base: base)
+        base.remove(base.children.first { $0.name == "c" }!)
+        let new = SunburstLayout.arcs(base: base)
+        // b slides from 0.5...0.8 to 0.625...1; a grows from 0...0.5 to 0...0.625; c shrinks away.
+        guard let morph = ArcMorph(from: old, to: new) else { return XCTFail("a change should animate") }
+        XCTAssertEqual(SunburstLayout.arc(ring: 0, fraction: 0.55, in: new)?.node?.name, "a")
+        XCTAssertEqual(morph.arc(ring: 0, fraction: 0.55, in: new, at: 0)?.node?.name, "b",
+                       "at the start b is still drawn there, so b is hit, not where the final layout puts a")
+        XCTAssertEqual(morph.arc(ring: 0, fraction: 0.55, in: new, at: 1)?.node?.name, "a")
+        XCTAssertNil(morph.arc(ring: 0, fraction: 0.9, in: new, at: 0), "the leaving arc is drawn there; it is never hit")
+        XCTAssertEqual(morph.arc(ring: 0, fraction: 0.9, in: new, at: 1)?.node?.name, "b")
+        XCTAssertNil(ArcMorph(from: new, to: new), "nothing moved, nothing to animate")
+    }
 }
 
 private func XCTAssertEqual(_ a: [Double], _ b: [Double], accuracy: Double, file: StaticString = #filePath, line: UInt = #line) {
