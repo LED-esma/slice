@@ -17,6 +17,12 @@ Download the DMG from [Releases](https://github.com/LED-esma/slice/releases/late
 
 Needs macOS 15 or later. Runs on Apple silicon and Intel.
 
+## Permissions
+
+- Slice asks for nothing when it opens.
+- Folders that macOS protects, such as Desktop and Documents, show as Not scanned until you click Scan beside one.
+- Full Disk Access is optional. With it, Slice measures every folder without asking.
+
 ## Privacy
 
 Slice makes no network connections and sends nothing anywhere. It only reads file sizes.
