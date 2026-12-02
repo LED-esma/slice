@@ -114,9 +114,9 @@ private struct StatusBar: View {
 
     private var totals: String {
         let size = formatBytes(model.root?.size ?? 0)
-        let count = model.scannedCount
-        if count == 0 { return "No items" }
-        return "\(size) in \(count == 1 ? "1 item" : "\(count.formatted()) items")"
+        guard let root = model.root, !root.children.isEmpty else { return "No items" }
+        let count = root.fileCount
+        return "\(size) in \(count == 1 ? "1 file" : "\(count.formatted()) files")"
     }
 }
 

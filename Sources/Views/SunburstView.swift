@@ -98,12 +98,17 @@ struct SunburstView: View {
         pointer.point = point
         pointer.geometry = geometry
         if pointerInChart != (point != nil) { pointerInChart = point != nil }
-        refreshHover()
+        if point == nil {
+            if overCenter { overCenter = false }
+            if browser.hovered != nil { browser.hovered = nil }
+        } else {
+            refreshHover()
+        }
     }
 
     /// Finds again what is under a still pointer, after the arcs moved under it.
     private func refreshHover() {
-        guard let geometry = pointer.geometry else { return }
+        guard pointerInChart, let geometry = pointer.geometry else { return }
         let (center, arc) = item(at: pointer.point, geometry: geometry)
         if overCenter != center { overCenter = center }
         let new: Browser.Hover? = arc.map { arc in
