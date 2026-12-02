@@ -11,7 +11,7 @@ struct ItemList: View {
         let focus = browser.focus
         let children = SunburstLayout.biggestFirst(focus?.children ?? [])
         if children.isEmpty {
-            empty(isRoot: focus === model.root)
+            empty
         } else {
             let total = max(focus?.size ?? 0, 1)
             let tones = browser.tones()
@@ -21,13 +21,7 @@ struct ItemList: View {
                             tone: tones[ObjectIdentifier(node)] ?? .neutral(0), isFolder: node.isDirectory,
                             measuring: browser.isMeasuring(node), hover: browser.hoverMark(for: node))
                         .tag(ObjectIdentifier(node))
-                        .onHover { inside in
-                            if inside {
-                                browser.hovered = .node(node)
-                            } else if browser.hovered == .node(node) {
-                                browser.hovered = nil
-                            }
-                        }
+                        .onHover { inside in browser.pointer(inRow: node, inside: inside) }
                 }
             }
             .listStyle(.inset)
@@ -56,18 +50,14 @@ struct ItemList: View {
         }
     }
 
-    @ViewBuilder private func empty(isRoot: Bool) -> some View {
-        VStack(spacing: 12) {
+    /// A folder with nothing in it. (An empty scanned folder fills the whole window instead.)
+    private var empty: some View {
+        Group {
             if model.state == .scanning {
                 ProgressView().controlSize(.small)
             } else {
-                Text("This folder is empty")
+                Text("No items")
                     .foregroundStyle(.secondary)
-                if isRoot {
-                    Button("Choose Folder") { browser.chooseFolder() }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -99,7 +89,7 @@ private struct ItemRow: View {
                         .truncationMode(.middle)
                     Spacer(minLength: 4)
                     if measuring { ProgressView().controlSize(.mini) }
-                    Text(formatBytes(size))
+                    Text(measuring ? formatBytes(size) : sizeText(size))
                         .monospacedDigit()
                         .foregroundStyle(measuring ? .tertiary : .secondary)
                 }
@@ -116,7 +106,7 @@ private struct ItemRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(isFolder ? "\(name), folder" : name)
-        .accessibilityValue("\(formatBytes(size)), \(share.formatted(.percent.precision(.fractionLength(0))))")
+        .accessibilityValue("\(measuring ? formatBytes(size) : sizeText(size)), \(share.formatted(.percent.precision(.fractionLength(0))))")
     }
 }
 
