@@ -13,6 +13,14 @@ struct SunburstView: View {
     @State private var previousBase: FileNode?
     @State private var transition: Transition?
     @State private var overCenter = false
+    @State private var pointerInChart = false
+    @State private var pointer = Pointer()
+
+    /// Where the pointer last was over the chart. A class, so moving the pointer does not redraw by itself.
+    private final class Pointer {
+        var point: CGPoint?
+        var geometry: RingGeometry?
+    }
 
     private struct ChartKey: Equatable {
         let focus: ObjectIdentifier?
@@ -27,16 +35,21 @@ struct SunburstView: View {
 
     var body: some View {
         let arcs = browser.arcs()
+        let target = browser.target
+        let hovered = browser.hovered
         let pulsing = !reduceMotion && arcs.contains { $0.kind == .measuring }
         GeometryReader { proxy in
             let geometry = RingGeometry(size: proxy.size)
             TimelineView(.animation(minimumInterval: nil, paused: transition == nil && !pulsing)) { timeline in
                 Canvas { context, _ in
-                    draw(in: &context, geometry: geometry, arcs: arcs, now: timeline.date)
+                    draw(in: &context, geometry: geometry, arcs: arcs, target: target, hovered: hovered,
+                         now: timeline.date)
                 }
             }
             .overlay {
-                CenterLabel(overCenter: overCenter && browser.canGoUp)
+                // Under the pointer while it is on the chart; otherwise what the menus act on.
+                CenterLabel(shown: (pointerInChart ? hovered : nil) ?? target.map(Browser.Hover.node),
+                            overCenter: overCenter && browser.canGoUp)
                     .frame(width: geometry.hole * 1.7, height: geometry.hole * 1.7)
                     .position(geometry.center)
                     .allowsHitTesting(false)
@@ -44,12 +57,12 @@ struct SunburstView: View {
             .contentShape(Rectangle())
             .onContinuousHover { phase in
                 switch phase {
-                case .active(let point): hover(at: point, geometry: geometry, arcs: arcs)
-                case .ended: hover(at: nil, geometry: geometry, arcs: arcs)
+                case .active(let point): hover(at: point, geometry: geometry)
+                case .ended: hover(at: nil, geometry: geometry)
                 }
             }
-            .onTapGesture { point in click(at: point, geometry: geometry, arcs: arcs) }
-            .contextMenu { contextMenu }
+            .onTapGesture { point in click(at: point, geometry: geometry) }
+            .overlay { RightClickCatcher { point in menu(at: point, geometry: geometry) } }
         }
         .onChange(of: key, initial: true) { old, new in update(from: old, to: new, arcs: arcs) }
         .accessibilityElement()
@@ -57,26 +70,41 @@ struct SunburstView: View {
         .accessibilityValue(browser.focus.map { formatBytes($0.size) } ?? "")
     }
 
-    @ViewBuilder private var contextMenu: some View {
-        if case .node(let node) = browser.hovered {
-            ItemActions(node: node)
-        }
-    }
-
     // MARK: Pointer
 
-    private func item(at point: CGPoint?, geometry: RingGeometry, arcs: [SunArc]) -> (center: Bool, arc: SunArc?) {
-        guard transition == nil || transition?.isZoom == false, let point, let spot = geometry.spot(at: point) else {
-            return (false, nil)
-        }
-        switch spot {
-        case .center: return (true, nil)
-        case .ring(let ring, let fraction): return (false, SunburstLayout.arc(ring: ring, fraction: fraction, in: arcs))
+    /// The arcs drawn while nothing animates. Until onChange has seen a new tree, the old one stays up.
+    private var restingArcs: [SunArc] {
+        previousKey == nil || previousKey == key ? browser.arcs() : previous
+    }
+
+    private func progress(at now: Date) -> Double {
+        transition.map { easeInOut(now.timeIntervalSince($0.start) / $0.duration) } ?? 1
+    }
+
+    /// What is drawn under `point` right now: the center, an arc, or nothing. Nothing is hit during a zoom.
+    private func item(at point: CGPoint?, geometry: RingGeometry, now: Date = Date()) -> (center: Bool, arc: SunArc?) {
+        guard let point, let spot = geometry.spot(at: point) else { return (false, nil) }
+        switch (spot, transition) {
+        case (_, .zoom): return (false, nil)
+        case (.center, _): return (true, nil)
+        case (.ring(let ring, let fraction), .morph(let morph, _, _)):
+            return (false, morph.arc(ring: ring, fraction: fraction, in: browser.arcs(), at: progress(at: now)))
+        case (.ring(let ring, let fraction), nil):
+            return (false, SunburstLayout.arc(ring: ring, fraction: fraction, in: restingArcs))
         }
     }
 
-    private func hover(at point: CGPoint?, geometry: RingGeometry, arcs: [SunArc]) {
-        let (center, arc) = item(at: point, geometry: geometry, arcs: arcs)
+    private func hover(at point: CGPoint?, geometry: RingGeometry) {
+        pointer.point = point
+        pointer.geometry = geometry
+        if pointerInChart != (point != nil) { pointerInChart = point != nil }
+        refreshHover()
+    }
+
+    /// Finds again what is under a still pointer, after the arcs moved under it.
+    private func refreshHover() {
+        guard let geometry = pointer.geometry else { return }
+        let (center, arc) = item(at: pointer.point, geometry: geometry)
         if overCenter != center { overCenter = center }
         let new: Browser.Hover? = arc.map { arc in
             arc.node.map(Browser.Hover.node) ?? .smaller(owner: arc.owner, size: arc.size, count: arc.count)
@@ -84,15 +112,36 @@ struct SunburstView: View {
         if browser.hovered != new { browser.hovered = new }
     }
 
-    private func click(at point: CGPoint, geometry: RingGeometry, arcs: [SunArc]) {
-        let (center, arc) = item(at: point, geometry: geometry, arcs: arcs)
+    private func click(at point: CGPoint, geometry: RingGeometry) {
+        let (center, arc) = item(at: point, geometry: geometry)
         if center { browser.goUp(); return }
-        guard let arc else { return }
+        guard let arc else {
+            if geometry.spot(at: point) == nil { browser.selected = nil }
+            return
+        }
         if let node = arc.node {
             if browser.canZoom(into: node) { browser.zoom(into: node) } else { browser.selected = node }
         } else if arc.owner !== browser.focus {
             browser.zoom(into: arc.owner)
         }
+    }
+
+    /// A right-click selects what is drawn under the pointer at that moment, and its menu acts on it.
+    private func menu(at point: CGPoint, geometry: RingGeometry) -> NSMenu? {
+        pointer.point = point
+        pointer.geometry = geometry
+        guard let node = item(at: point, geometry: geometry).arc?.node else { return nil }
+        browser.selected = node
+        browser.hovered = .node(node)
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        if browser.canZoom(into: node) {
+            menu.addItem(ActionItem("Zoom In") { [browser] in browser.zoom(into: node) })
+        }
+        menu.addItem(ActionItem("Show in Finder") { [browser] in browser.reveal(node) })
+        menu.addItem(.separator())
+        menu.addItem(ActionItem("Move to Trash", enabled: browser.canTrash(node)) { [browser] in browser.trash(node) })
+        return menu
     }
 
     // MARK: Animation
@@ -101,19 +150,17 @@ struct SunburstView: View {
         /// Moving the center between a folder and one below it. `arcs` is laid out for the upper one.
         case zoom(arcs: [SunArc], from: ChartWindow, to: ChartWindow, towardDetail: Bool, start: Date)
         /// The tree changed under the same center: arcs slide from their old places to their new ones.
-        case morph(old: [SunArc.Key: (Double, Double)], grow: [SunArc.Key: Double], fadeIn: Set<SunArc.Key>,
-                   ghosts: [(SunArc, Double)], start: Date, duration: Double)
+        case morph(ArcMorph, start: Date, duration: Double)
 
-        var isZoom: Bool { if case .zoom = self { true } else { false } }
         var start: Date {
             switch self {
-            case .zoom(_, _, _, _, let start), .morph(_, _, _, _, let start, _): start
+            case .zoom(_, _, _, _, let start), .morph(_, let start, _): start
             }
         }
         var duration: Double {
             switch self {
             case .zoom: 0.32
-            case .morph(_, _, _, _, _, let duration): duration
+            case .morph(_, _, let duration): duration
             }
         }
     }
@@ -123,6 +170,7 @@ struct SunburstView: View {
             previous = arcs
             previousKey = new
             previousBase = browser.focus
+            refreshHover()
         }
         guard !reduceMotion, previousKey != nil else { transition = nil; return }
         let now = Date()
@@ -130,13 +178,18 @@ struct SunburstView: View {
             transition = zoomTransition(arcs: arcs, now: now)
         } else if old.revision != new.revision || old.scanning != new.scanning {
             // Live scan updates glide quickly; a trash or undo takes the full beat.
-            transition = morph(from: previous, to: arcs, now: now, duration: model.state == .scanning ? 0.18 : 0.3)
+            transition = ArcMorph(from: previous, to: arcs).map {
+                .morph($0, start: now, duration: model.state == .scanning ? 0.18 : 0.3)
+            }
         }
         guard let transition else { return }
         let started = transition.start
         Task {
             try? await Task.sleep(for: .seconds(transition.duration))
-            if self.transition?.start == started { self.transition = nil }
+            if self.transition?.start == started {
+                self.transition = nil
+                refreshHover()
+            }
         }
     }
 
@@ -158,47 +211,10 @@ struct SunburstView: View {
                      towardDetail: down != nil, start: now)
     }
 
-    private func morph(from old: [SunArc], to new: [SunArc], now: Date, duration: Double) -> Transition? {
-        var oldPlaces: [SunArc.Key: (Double, Double)] = [:]
-        var owners = Set<ObjectIdentifier>()
-        for arc in old {
-            oldPlaces[arc.key] = (arc.start, arc.end)
-            owners.insert(ObjectIdentifier(arc.owner))
-        }
-        let newKeys = Set(new.map(\.key))
-        var grow: [SunArc.Key: Double] = [:]
-        var growAnchor: [ObjectIdentifier: Double] = [:]
-        var fadeIn = Set<SunArc.Key>()
-        // Arcs come parent first, so a new folder's anchor is known before its children's.
-        for arc in new where oldPlaces[arc.key] == nil {
-            if let anchor = growAnchor[ObjectIdentifier(arc.owner)] {
-                grow[arc.key] = anchor
-                if let node = arc.node { growAnchor[ObjectIdentifier(node)] = anchor }
-            } else if owners.contains(ObjectIdentifier(arc.owner)) {
-                // Put back among siblings: it opens up from its start.
-                grow[arc.key] = arc.start
-                if let node = arc.node { growAnchor[ObjectIdentifier(node)] = arc.start }
-            } else {
-                // A folder's contents arriving for the first time: they fade in.
-                fadeIn.insert(arc.key)
-            }
-        }
-        var ghosts: [(SunArc, Double)] = []
-        var ghostAnchor: [ObjectIdentifier: Double] = [:]
-        for arc in old where !newKeys.contains(arc.key) {
-            let anchor = ghostAnchor[ObjectIdentifier(arc.owner)] ?? arc.start
-            if let node = arc.node { ghostAnchor[ObjectIdentifier(node)] = anchor }
-            ghosts.append((arc, anchor))
-        }
-        if grow.isEmpty && fadeIn.isEmpty && ghosts.isEmpty && !new.contains(where: { arc in
-            oldPlaces[arc.key].map { $0.0 != arc.start || $0.1 != arc.end } ?? false
-        }) { return nil }
-        return .morph(old: oldPlaces, grow: grow, fadeIn: fadeIn, ghosts: ghosts, start: now, duration: duration)
-    }
-
     // MARK: Drawing
 
-    private func draw(in context: inout GraphicsContext, geometry: RingGeometry, arcs: [SunArc], now: Date) {
+    private func draw(in context: inout GraphicsContext, geometry: RingGeometry, arcs: [SunArc],
+                      target: FileNode?, hovered: Browser.Hover?, now: Date) {
         let dark = colorScheme == .dark
         let center = geometry.center
 
@@ -211,7 +227,9 @@ struct SunburstView: View {
 
         let separator = Color(nsColor: .windowBackgroundColor)
         let pulse = 0.5 + 0.5 * sin(now.timeIntervalSinceReferenceDate * 2 * .pi / 1.6)
-        let highlight = highlightTest()
+        let highlight = highlightTest(hovered)
+        var marked: SunArc.Key?
+        var markedPath: Path?
 
         func paint(_ arc: SunArc, start: Double, end: Double, ring: Double, tone: Tone, alpha: Double) {
             guard end - start > 0.00005, let (inner, outer) = geometry.radii(ring: ring) else { return }
@@ -223,14 +241,16 @@ struct SunburstView: View {
             let (r, g, b) = tone.rgb(dark: dark)
             var opacity = alpha
             if arc.kind == .measuring { opacity *= reduceMotion ? 0.55 : 0.4 + 0.3 * pulse }
-            if let highlight, !highlight(arc) { opacity *= 0.45 }
+            if let highlight, !highlight(arc) { opacity *= 0.7 }
             context.fill(path, with: .color(Color(red: r, green: g, blue: b).opacity(opacity)))
             context.stroke(path, with: .color(separator), lineWidth: 1)
+            if arc.key == marked { markedPath = path }
         }
 
-        let progress = transition.map { easeInOut(now.timeIntervalSince($0.start) / $0.duration) } ?? 1
+        let progress = progress(at: now)
         switch transition {
         case .zoom(let zoomArcs, let from, let to, let towardDetail, _):
+            marked = target.flatMap { SunburstLayout.markedArc(for: $0, in: zoomArcs)?.key }
             let window = ChartWindow.lerp(from, to, progress)
             let mix = towardDetail ? progress : 1 - progress
             for arc in zoomArcs {
@@ -238,31 +258,30 @@ struct SunburstView: View {
                 paint(arc, start: window.map(arc.start), end: window.map(arc.end),
                       ring: Double(arc.depth) - window.shift, tone: tone, alpha: 1)
             }
-        case .morph(let old, let grow, let fadeIn, let ghosts, _, _):
-            for (ghost, anchor) in ghosts {
+        case .morph(let morph, _, _):
+            marked = target.flatMap { SunburstLayout.markedArc(for: $0, in: arcs)?.key }
+            for (ghost, anchor) in morph.ghosts {
                 let keep = 1 - progress
                 paint(ghost, start: anchor + (ghost.start - anchor) * keep, end: anchor + (ghost.end - anchor) * keep,
                       ring: Double(ghost.depth), tone: ghost.tone, alpha: keep)
             }
             for arc in arcs {
-                var start = arc.start, end = arc.end, alpha = 1.0
-                if let (s, e) = old[arc.key] {
-                    start = s + (arc.start - s) * progress
-                    end = e + (arc.end - e) * progress
-                } else if let anchor = grow[arc.key] {
-                    start = anchor + (arc.start - anchor) * progress
-                    end = anchor + (arc.end - anchor) * progress
-                } else if fadeIn.contains(arc.key) {
-                    alpha = progress
-                }
-                paint(arc, start: start, end: end, ring: Double(arc.depth), tone: arc.tone, alpha: alpha)
+                let place = morph.place(arc, at: progress)
+                paint(arc, start: place.start, end: place.end, ring: Double(arc.depth), tone: arc.tone,
+                      alpha: place.alpha)
             }
         case nil:
-            // Until onChange has seen a new tree, keep drawing the old one so nothing flashes.
-            let shown = previousKey == nil || previousKey == key ? arcs : previous
+            let shown = restingArcs
+            marked = target.flatMap { SunburstLayout.markedArc(for: $0, in: shown)?.key }
             for arc in shown {
                 paint(arc, start: arc.start, end: arc.end, ring: Double(arc.depth), tone: arc.tone, alpha: 1)
             }
+        }
+
+        // What the menus act on: outlined in the text color, so it reads in either mode and not by color alone.
+        if let markedPath {
+            context.stroke(markedPath, with: .color(separator), style: StrokeStyle(lineWidth: 5, lineJoin: .round))
+            context.stroke(markedPath, with: .color(.primary), style: StrokeStyle(lineWidth: 2.5, lineJoin: .round))
         }
 
         if overCenter && browser.canGoUp {
@@ -273,8 +292,8 @@ struct SunburstView: View {
     }
 
     /// When something is under the pointer: which arcs stay bright (it and everything inside it).
-    private func highlightTest() -> ((SunArc) -> Bool)? {
-        switch browser.hovered {
+    private func highlightTest(_ hovered: Browser.Hover?) -> ((SunArc) -> Bool)? {
+        switch hovered {
         case nil: return nil
         case .smaller(let owner, _, _):
             return { $0.node == nil && $0.owner === owner }
@@ -301,10 +320,12 @@ struct SunburstView: View {
     }
 }
 
-/// The text in the middle of the rings: the folder in the center, or what is under the pointer.
+/// The text in the middle of the rings: what is under the pointer, else the selected item, else the folder in the center.
 private struct CenterLabel: View {
     @Environment(Browser.self) private var browser
     @Environment(ScanModel.self) private var model
+    /// The item to name; nil names the folder in the center.
+    let shown: Browser.Hover?
     let overCenter: Bool
 
     var body: some View {
@@ -337,7 +358,7 @@ private struct CenterLabel: View {
     private var focus: FileNode? { browser.focus }
 
     private var title: String {
-        switch browser.hovered {
+        switch shown {
         case .node(let node): node.name
         case .smaller(_, _, let count): count == 1 ? "1 smaller item" : "\(count.formatted()) smaller items"
         case nil: focus?.name ?? ""
@@ -345,7 +366,7 @@ private struct CenterLabel: View {
     }
 
     private var size: Int64 {
-        switch browser.hovered {
+        switch shown {
         case .node(let node): node.size
         case .smaller(_, let size, _): size
         case nil: focus?.size ?? 0
@@ -354,7 +375,7 @@ private struct CenterLabel: View {
 
     private var detail: String? {
         guard let focus else { return nil }
-        if browser.hovered == nil {
+        if shown == nil {
             let files = focus.fileCount
             return files == 1 ? "1 file" : "\(files.formatted()) files"
         }
@@ -367,4 +388,45 @@ private struct CenterLabel: View {
 /// Bytes in the same units Finder uses.
 func formatBytes(_ count: Int64) -> String {
     ByteCountFormatter.string(fromByteCount: count, countStyle: .file)
+}
+
+/// Catches a right-click (or Control-click) on the chart, so its menu is built for what is drawn under the
+/// pointer at that moment. Every other click and all hovering pass through to the chart.
+private struct RightClickCatcher: NSViewRepresentable {
+    let menu: (CGPoint) -> NSMenu?
+
+    func makeNSView(context: Context) -> CatcherView { CatcherView() }
+    func updateNSView(_ view: CatcherView, context: Context) { view.menuAt = menu }
+
+    final class CatcherView: NSView {
+        var menuAt: ((CGPoint) -> NSMenu?)?
+        override var isFlipped: Bool { true }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let event = NSApp.currentEvent else { return nil }
+            let opensMenu = event.type == .rightMouseDown
+                || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
+            return opensMenu ? super.hitTest(point) : nil
+        }
+
+        override func menu(for event: NSEvent) -> NSMenu? {
+            menuAt?(convert(event.locationInWindow, from: nil))
+        }
+    }
+}
+
+/// A menu item that runs a closure: the chart menu's copies of `ItemActions`.
+private final class ActionItem: NSMenuItem {
+    private let run: () -> Void
+
+    init(_ title: String, enabled: Bool = true, run: @escaping () -> Void) {
+        self.run = run
+        super.init(title: title, action: #selector(fire), keyEquivalent: "")
+        target = self
+        isEnabled = enabled
+    }
+
+    required init(coder: NSCoder) { fatalError("not used") }
+
+    @objc private func fire() { run() }
 }

@@ -189,6 +189,100 @@ enum SunburstLayout {
     static func arc(ring: Int, fraction: Double, in arcs: [SunArc]) -> SunArc? {
         arcs.first { $0.depth == ring && $0.start <= fraction && fraction < $0.end }
     }
+
+    /// What the menus act on: `selected`, while it sits somewhere inside `focus` (so the chart can show it).
+    static func target(selected: FileNode?, focus: FileNode?) -> FileNode? {
+        guard let selected, let focus, selected !== focus, generations(from: focus, to: selected) != nil else {
+            return nil
+        }
+        return selected
+    }
+
+    /// The arc that shows `node`: its own, else the "smaller items" arc it was merged into,
+    /// else the nearest folder above it that is drawn.
+    static func markedArc(for node: FileNode, in arcs: [SunArc]) -> SunArc? {
+        if let own = arcs.first(where: { $0.node === node }) { return own }
+        if let parent = node.parent, let merged = arcs.first(where: { $0.node == nil && $0.owner === parent }) {
+            return merged
+        }
+        var up = node.parent
+        while let folder = up {
+            if let arc = arcs.first(where: { $0.node === folder }) { return arc }
+            up = folder.parent
+        }
+        return nil
+    }
+}
+
+/// A change of tree under the same center: arcs slide from their old places to their new ones.
+struct ArcMorph {
+    let old: [SunArc.Key: (Double, Double)]
+    /// New arcs that open up from an angle.
+    let grow: [SunArc.Key: Double]
+    /// New arcs that fade in where they are.
+    let fadeIn: Set<SunArc.Key>
+    /// Arcs that left, with the angle they shrink toward.
+    let ghosts: [(SunArc, Double)]
+
+    /// Nil when nothing moves.
+    init?(from old: [SunArc], to new: [SunArc]) {
+        var oldPlaces: [SunArc.Key: (Double, Double)] = [:]
+        var owners = Set<ObjectIdentifier>()
+        for arc in old {
+            oldPlaces[arc.key] = (arc.start, arc.end)
+            owners.insert(ObjectIdentifier(arc.owner))
+        }
+        let newKeys = Set(new.map(\.key))
+        var grow: [SunArc.Key: Double] = [:]
+        var growAnchor: [ObjectIdentifier: Double] = [:]
+        var fadeIn = Set<SunArc.Key>()
+        // Arcs come parent first, so a new folder's anchor is known before its children's.
+        for arc in new where oldPlaces[arc.key] == nil {
+            if let anchor = growAnchor[ObjectIdentifier(arc.owner)] {
+                grow[arc.key] = anchor
+                if let node = arc.node { growAnchor[ObjectIdentifier(node)] = anchor }
+            } else if owners.contains(ObjectIdentifier(arc.owner)) {
+                // Put back among siblings: it opens up from its start.
+                grow[arc.key] = arc.start
+                if let node = arc.node { growAnchor[ObjectIdentifier(node)] = arc.start }
+            } else {
+                // A folder's contents arriving for the first time: they fade in.
+                fadeIn.insert(arc.key)
+            }
+        }
+        var ghosts: [(SunArc, Double)] = []
+        var ghostAnchor: [ObjectIdentifier: Double] = [:]
+        for arc in old where !newKeys.contains(arc.key) {
+            let anchor = ghostAnchor[ObjectIdentifier(arc.owner)] ?? arc.start
+            if let node = arc.node { ghostAnchor[ObjectIdentifier(node)] = anchor }
+            ghosts.append((arc, anchor))
+        }
+        if grow.isEmpty && fadeIn.isEmpty && ghosts.isEmpty && !new.contains(where: { arc in
+            oldPlaces[arc.key].map { $0.0 != arc.start || $0.1 != arc.end } ?? false
+        }) { return nil }
+        (self.old, self.grow, self.fadeIn, self.ghosts) = (oldPlaces, grow, fadeIn, ghosts)
+    }
+
+    /// Where an arc of the new layout is drawn at `progress` (0 to 1), and how opaque.
+    func place(_ arc: SunArc, at progress: Double) -> (start: Double, end: Double, alpha: Double) {
+        if let (s, e) = old[arc.key] {
+            return (s + (arc.start - s) * progress, e + (arc.end - e) * progress, 1)
+        }
+        if let anchor = grow[arc.key] {
+            return (anchor + (arc.start - anchor) * progress, anchor + (arc.end - anchor) * progress, 1)
+        }
+        return (arc.start, arc.end, fadeIn.contains(arc.key) ? progress : 1)
+    }
+
+    /// The arc of the new layout drawn on ring `ring` at `fraction` at `progress`.
+    /// Arcs on their way out, and arcs still mostly faded out, are not hit.
+    func arc(ring: Int, fraction: Double, in arcs: [SunArc], at progress: Double) -> SunArc? {
+        arcs.first { arc in
+            guard arc.depth == ring else { return false }
+            let place = place(arc, at: progress)
+            return place.alpha >= 0.5 && place.start <= fraction && fraction < place.end
+        }
+    }
 }
 
 /// Which part of the turn and which rings are on screen. A zoom animates between two of these.
