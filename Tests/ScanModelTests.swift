@@ -1,3 +1,4 @@
+import Observation
 import XCTest
 
 /// Scans real folders the test builds in a temp folder. Only those files are ever trashed, and every trash is undone.
@@ -229,7 +230,8 @@ import XCTest
 
     /// Where the model put each item it still holds for undo. Read by reflection so tests add nothing to ScanModel.
     private static func trashLocations(_ model: ScanModel) -> [URL] {
-        guard let stack = Mirror(reflecting: model).children.first(where: { $0.label == "trashed" })?.value else {
+        // @Observable stores the property as "_trashed".
+        guard let stack = Mirror(reflecting: model).children.first(where: { $0.label == "_trashed" })?.value else {
             XCTFail("ScanModel no longer has a 'trashed' stack; update this helper")
             return []
         }
@@ -368,5 +370,98 @@ import XCTest
         XCTAssertFalse(model.canUndoTrash)
         XCTAssertEqual(root.size, total, "refused items stay in the tree")
         XCTAssertEqual(allocated(folder.path + "/keep.bin"), keep)
+    }
+
+    /// Set from an observation callback, which must be Sendable.
+    private final class Flag: @unchecked Sendable { var fired = false }
+
+    /// Starts watching what an Undo menu item reads, and returns the flag that turns on when it changes.
+    private func watchUndo(_ model: ScanModel) -> Flag {
+        let flag = Flag()
+        withObservationTracking {
+            _ = model.canUndoTrash
+            _ = model.lastTrashedName
+        } onChange: { flag.fired = true }
+        return flag
+    }
+
+    func testUndoMenuIsToldWhenTheStackFillsAndEmpties() async throws {
+        try write("a.bin", bytes: 1_000)
+        let model = ScanModel()
+        addTeardownBlock { @MainActor in Self.cleanUp(model) }
+        model.scan(folder)
+        try await waitForScan(model)
+        let a = try XCTUnwrap(node("a.bin", in: try XCTUnwrap(model.root)))
+
+        let onTrash = watchUndo(model)
+        try model.trash(a)
+        XCTAssertTrue(onTrash.fired, "trash must tell the view that Undo is now possible")
+        XCTAssertTrue(model.canUndoTrash)
+
+        let onUndo = watchUndo(model)
+        try model.undoTrash()
+        XCTAssertTrue(onUndo.fired, "the last undo must tell the view that Undo is no longer possible")
+        XCTAssertFalse(model.canUndoTrash)
+    }
+
+    func testUndoAfterRescanPutsItBackInTheNewTreeOnce() async throws {
+        let size = try write("sub/a.bin", bytes: 8_000)
+        let other = try write("sub/b.bin", bytes: 2_000)
+        let model = ScanModel()
+        addTeardownBlock { @MainActor in Self.cleanUp(model) }
+        model.scan(folder)
+        try await waitForScan(model)
+        let a = try XCTUnwrap(node("sub/a.bin", in: try XCTUnwrap(model.root)))
+        let path = a.url.path
+        try model.trash(a)
+
+        model.scan(folder)
+        try await waitForScan(model)
+        let root = try XCTUnwrap(model.root)
+        let sub = try XCTUnwrap(node("sub", in: root))
+        XCTAssertEqual(sub.size, other, "the new scan does not see the trashed file")
+        let revision = model.revision
+
+        try model.undoTrash()
+        XCTAssertEqual(allocated(path), size)
+        XCTAssertEqual(sub.children.filter { $0.name == "a.bin" }.count, 1)
+        XCTAssertEqual(sub.children.map(\.name), ["a.bin", "b.bin"], "biggest first")
+        XCTAssertEqual(sub.size, size + other)
+        XCTAssertEqual(root.size, size + other)
+        XCTAssertEqual(root.fileCount, 2)
+        XCTAssertGreaterThan(model.revision, revision)
+    }
+
+    func testUndoAfterScanningAnotherFolderPutsItBackOnDiskOnly() async throws {
+        let size = try write("one/a.bin", bytes: 8_000)
+        let other = try write("two/b.bin", bytes: 2_000)
+        let model = ScanModel()
+        addTeardownBlock { @MainActor in Self.cleanUp(model) }
+        model.scan(folder)
+        try await waitForScan(model)
+        let a = try XCTUnwrap(node("one/a.bin", in: try XCTUnwrap(model.root)))
+        let path = a.url.path
+        try model.trash(a)
+
+        model.scan(folder.appendingPathComponent("two"))
+        try await waitForScan(model)
+        let root = try XCTUnwrap(model.root)
+        let revision = model.revision
+
+        try model.undoTrash()
+        XCTAssertFalse(model.canUndoTrash)
+        XCTAssertEqual(allocated(path), size)
+        XCTAssertEqual(root.children.map(\.name), ["b.bin"])
+        XCTAssertEqual(root.size, other)
+        XCTAssertEqual(model.revision, revision, "the tree is untouched")
+    }
+
+    func testFileAsRootNamesOnlyTheFile() async throws {
+        try write("notes.txt", bytes: 10)
+        let model = ScanModel()
+        model.scan(folder.appendingPathComponent("notes.txt"))
+        try await waitForScan(model)
+        XCTAssertEqual(model.state, .failed("Slice measures folders. \"notes.txt\" is a file."))
+        XCTAssertNil(model.root)
     }
 }

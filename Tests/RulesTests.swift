@@ -69,5 +69,30 @@ final class RulesTests: XCTestCase {
     func testMissingRootMessage() {
         XCTAssertEqual(SliceError.cannotScan("/nope", errno: ENOENT).message, "This folder does not exist: /nope")
         XCTAssertEqual(SliceError.cannotScan("/x", errno: EACCES).message, "Slice can't read this folder: /x")
+        XCTAssertEqual(SliceError.notAFolder("/Users/me/Downloads/a very long name.dmg").message,
+                       "Slice measures folders. \"a very long name.dmg\" is a file.")
+    }
+
+    func testPutBackFolderFindsTheOldFolderByPath() {
+        let root = FileNode(root: URL(fileURLWithPath: "/tmp/x"))
+        let a = FileNode(name: "a", isDirectory: true, size: 0)
+        let b = FileNode(name: "b", isDirectory: true, size: 0)
+        let there = FileNode(name: "there", isDirectory: false, size: 1)
+        b.setChildren([there]); b.finish()
+        a.setChildren([b]); a.finish()
+        root.setChildren([a]); root.finish()
+
+        XCTAssertTrue(TrashRules.putBackFolder(for: "/tmp/x/a/b/f", root: root, pending: [], scanning: false) === b)
+        XCTAssertTrue(TrashRules.putBackFolder(for: "/tmp/x/f", root: root, pending: [], scanning: false) === root)
+        XCTAssertNil(TrashRules.putBackFolder(for: "/tmp/x/a/b/f", root: nil, pending: [], scanning: false))
+        XCTAssertNil(TrashRules.putBackFolder(for: "/tmp/y/a/f", root: root, pending: [], scanning: false), "another folder is scanned")
+        XCTAssertNil(TrashRules.putBackFolder(for: "/tmp/xa/f", root: root, pending: [], scanning: false), "a name that only starts the same")
+        XCTAssertNil(TrashRules.putBackFolder(for: "/tmp/x", root: root, pending: [], scanning: false), "the root itself")
+        XCTAssertNil(TrashRules.putBackFolder(for: "/tmp/x/a/gone/f", root: root, pending: [], scanning: false), "folder not in the tree")
+        XCTAssertNil(TrashRules.putBackFolder(for: "/tmp/x/a/b/there/f", root: root, pending: [], scanning: false), "a file is not a folder")
+        XCTAssertNil(TrashRules.putBackFolder(for: "/tmp/x/a/b/there", root: root, pending: [], scanning: false), "never listed twice")
+        XCTAssertNil(TrashRules.putBackFolder(for: "/tmp/x/a/b/f", root: root, pending: [ObjectIdentifier(a)], scanning: true), "still being measured")
+        XCTAssertTrue(TrashRules.putBackFolder(for: "/tmp/x/a/b/f", root: root, pending: [], scanning: true) === b, "a finished folder during a scan")
+        XCTAssertNil(TrashRules.putBackFolder(for: "/tmp/x/f", root: root, pending: [], scanning: true), "the root's list is replaced during a scan")
     }
 }
