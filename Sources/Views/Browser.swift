@@ -28,6 +28,7 @@ import Observation
     var selected: FileNode?
     var hovered: Hover? {
         didSet {
+            hoveredCopy = hovered
             guard hovered != oldValue else { return }
             if case .node(let node) = oldValue { marks[ObjectIdentifier(node)]?.on = false }
             if case .node(let node) = hovered { marks[ObjectIdentifier(node)]?.on = true }
@@ -37,6 +38,8 @@ import Observation
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     @ObservationIgnored private var cache: (key: [AnyHashable], arcs: [SunArc], tones: [ObjectIdentifier: Tone])?
     /// One hover flag per list row, so a hover change redraws the two rows it touches and not the list.
+    /// Copy of `hovered` that the list body can read without subscribing to it.
+    @ObservationIgnored private var hoveredCopy: Hover?
     @ObservationIgnored private var marks: [ObjectIdentifier: HoverMark] = [:]
 
     init(model: ScanModel) { self.model = model }
@@ -83,7 +86,7 @@ import Observation
         let id = ObjectIdentifier(node)
         if let mark = marks[id] { return mark }
         let mark = HoverMark()
-        mark.on = hovered == .node(node)
+        mark.on = hoveredCopy == .node(node)
         marks[id] = mark
         return mark
     }
@@ -117,7 +120,10 @@ import Observation
 
     // MARK: Actions
 
-    func reveal(_ node: FileNode) { model.reveal(node) }
+    func reveal(_ node: FileNode) {
+        guard node.topmost === model.root else { return }
+        model.reveal(node)
+    }
 
     func canTrash(_ node: FileNode) -> Bool {
         node !== model.root && node.topmost === model.root && !isMeasuring(node)
