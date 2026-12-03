@@ -134,7 +134,7 @@ enum SunburstLayout {
         /// Lays out the children of `folder` on ring `depth`, between `start` and `start + span`.
         /// `scale` is the span that counts as a full turn for the folder in the center.
         func visit(_ folder: FileNode, depth: Int, start: Double, span: Double,
-                   hue: Double?, detailHue: Double?, inDetail: Bool, scale: Double) {
+                   swatch: Swatch?, detailSwatch: Swatch?, inDetail: Bool, scale: Double) {
             let deepest = inDetail ? detailDepth + rings : rings - 1
             let onlyPath = depth > deepest
             if onlyPath && path.isEmpty { return }
@@ -162,13 +162,14 @@ enum SunburstLayout {
                 let quiet = !child.isDirectory && fraction < quietFile
                 let quietInDetail = !child.isDirectory && fraction / scale < quietFile
                 // A gray item takes no color, so the colors go to the items big enough to show one.
-                var dealt: Double?
-                if dealer != nil { dealt = (isDetail ? quietInDetail : quiet) ? 0 : dealer?.hue(for: child.name) }
-                let ownHue = depth == 0 ? (dealt ?? 0) : (hue ?? 0)
-                let childDetailHue: Double? = isDetail ? dealt : detailHue
-                let tone = Tone(hue: ownHue, level: depth, neutral: quiet)
+                var dealt: Swatch?
+                if dealer != nil { dealt = (isDetail ? quietInDetail : quiet) ? .plain : dealer?.swatch(for: child.name) }
+                let own = depth == 0 ? (dealt ?? .plain) : (swatch ?? .plain)
+                let childDetail: Swatch? = isDetail ? dealt : detailSwatch
+                let tone = Tone(hue: own.hue, level: own.level(ring: depth), neutral: quiet)
+                let inner = childDetail ?? own
                 let detailTone = inDetail
-                    ? Tone(hue: childDetailHue ?? ownHue, level: depth - detailDepth - 1, neutral: quietInDetail)
+                    ? Tone(hue: inner.hue, level: inner.level(ring: depth - detailDepth - 1), neutral: quietInDetail)
                     : tone
                 let measuring = child.isDirectory && isMeasuring(child)
                 result.append(SunArc(
@@ -179,7 +180,7 @@ enum SunburstLayout {
                 if child.isDirectory {
                     let entersDetail = child === zoomTarget
                     visit(child, depth: depth + 1, start: position, span: fraction,
-                          hue: ownHue, detailHue: childDetailHue,
+                          swatch: own, detailSwatch: childDetail,
                           inDetail: inDetail || entersDetail, scale: entersDetail ? fraction : scale)
                 }
                 position += fraction
@@ -195,7 +196,7 @@ enum SunburstLayout {
             }
         }
 
-        visit(base, depth: 0, start: 0, span: 1, hue: nil, detailHue: nil,
+        visit(base, depth: 0, start: 0, span: 1, swatch: nil, detailSwatch: nil,
               inDetail: false, scale: 1)
         return result
     }
@@ -242,17 +243,34 @@ enum SunburstLayout {
     }
 }
 
+/// What a folder's dealer hands one child: a hue, and whether it is the pale take on that hue.
+struct Swatch: Equatable {
+    var hue: Double
+    var pale: Bool
+
+    static let plain = Swatch(hue: 0, pale: false)
+
+    /// The tone level on `ring` (0 is the first ring). A pale family starts two rings lighter and
+    /// climbs half as fast, so it never gets lighter than the outer ring of a full one.
+    func level(ring: Int) -> Int {
+        pale ? min(2 + (max(ring, 0) + 1) / 2, SunburstLayout.rings - 1) : ring
+    }
+}
+
 /// Which color each item has had, by path, for the whole session. An item keeps its color when
 /// siblings are trashed, put back or change order, and when the same folder is scanned again.
 final class ColorBook {
     /// Hues far apart on the wheel, in the order they are handed out (biggest item first): blue, red,
     /// green, orange, purple, teal, pink, gold. The closest pair, orange and gold, is 0.08 of a turn apart.
+    /// A folder with more than eight colored items goes round again in pale, so sixteen differ.
     static let hues: [Double] = [0.60, 0.985, 0.36, 0.075, 0.76, 0.49, 0.88, 0.155]
     /// The smallest hue distance between any two colors, as a fraction of a turn.
     static let minimumDistance = 0.08
 
-    /// Slot in `hues` per item name, per folder path.
+    /// Slot per item name, per folder path. Slots 0 to 7 are `hues`; 8 to 15 are the same hues, pale.
     private var slots: [String: [String: Int]] = [:]
+    /// Per folder path, the hue it showed when it was opened: its biggest item takes that one.
+    private var leads: [String: Int] = [:]
     private var sessionRoot: String?
 
     /// Forgets every color when the scanned folder is a different one than last time.
@@ -260,10 +278,19 @@ final class ColorBook {
         guard root != sessionRoot else { return }
         sessionRoot = root
         slots = [:]
+        leads = [:]
+    }
+
+    /// `folder` is about to go in the center and shows `hue` now. Its biggest item keeps that hue,
+    /// so the chart does not change color under the pointer. The first time counts.
+    func open(_ folder: String, showing hue: Double) {
+        guard leads[folder] == nil, let slot = ColorBook.hues.firstIndex(of: hue) else { return }
+        leads[folder] = slot
     }
 
     func dealer(for folder: String, remember: Bool) -> Dealer {
-        Dealer(book: self, folder: folder, remember: remember, known: slots[folder] ?? [:])
+        Dealer(book: self, folder: folder, remember: remember, known: slots[folder] ?? [:],
+               lead: leads[folder] ?? 0)
     }
 
     /// Hands out colors to the children of one folder, biggest first.
@@ -273,29 +300,36 @@ final class ColorBook {
         let remember: Bool
         /// Every name that has a color in this folder: remembered ones (even if trashed) and this pass's.
         var known: [String: Int]
+        /// The hand-out order: every hue starting from the folder's own, then the same round again, pale.
+        private let order: [Int]
         private var previous: Int?
 
-        init(book: ColorBook, folder: String, remember: Bool, known: [String: Int]) {
+        init(book: ColorBook, folder: String, remember: Bool, known: [String: Int], lead: Int) {
             (self.book, self.folder, self.remember, self.known) = (book, folder, remember, known)
+            let count = ColorBook.hues.count
+            let round = (0..<count).map { (lead + $0) % count }
+            order = round + round.map { $0 + count }
         }
 
-        mutating func hue(for name: String) -> Double {
+        mutating func swatch(for name: String) -> Swatch {
             let slot = known[name] ?? newSlot()
             if known[name] == nil {
                 known[name] = slot
                 if remember { book.slots[folder, default: [:]][name] = slot }
             }
             previous = slot
-            return ColorBook.hues[slot]
+            let count = ColorBook.hues.count
+            return Swatch(hue: ColorBook.hues[slot % count], pale: slot >= count)
         }
 
-        /// The least used color, never the same as the arc just before. While a color is free, the
+        /// The least used color, never the hue of the arc just before. While a color is free, the
         /// first free one in hand-out order. Once all are taken, the one given last (to a smaller item),
-        /// so the biggest items keep a hue of their own.
+        /// so the biggest items keep a color of their own.
         private func newSlot() -> Int {
-            var uses = [Int](repeating: 0, count: ColorBook.hues.count)
+            let count = ColorBook.hues.count
+            var uses = [Int](repeating: 0, count: count * 2)
             for slot in known.values { uses[slot] += 1 }
-            let open = uses.indices.filter { $0 != previous }
+            let open = order.filter { previous == nil || $0 % count != previous! % count }
             guard let fewest = open.map({ uses[$0] }).min() else { return 0 }
             let candidates = open.filter { uses[$0] == fewest }
             return (fewest == 0 ? candidates.first : candidates.last) ?? 0

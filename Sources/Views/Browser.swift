@@ -190,6 +190,10 @@ import Observation
         guard canZoom(into: node) else { return }
         let goingUp = focus.map { SunburstLayout.generations(from: node, to: $0) != nil } ?? false
         let from = focus
+        // Going down, the folder's biggest item keeps the color the folder shows now.
+        if !goingUp, let shown = SunburstLayout.markedArc(for: node, in: arcs())?.tone, !shown.neutral {
+            colors.open(node.path, showing: shown.hue)
+        }
         focusNode = node
         kept = nil
         hovered = nil

@@ -278,14 +278,42 @@ final class SunburstLayoutTests: XCTestCase {
         let arcs = SunburstLayout.arcs(base: base, colors: colors).filter { $0.depth == 0 }
         let top = arcs.prefix(palette.count - 1).map(\.tone.hue)
         XCTAssertEqual(Set(top).count, top.count, "the larger direct children all differ")
-        for biggest in arcs.prefix(2) {
-            XCTAssertEqual(arcs.filter { $0.tone.hue == biggest.tone.hue }.count, 1,
-                           "a repeat never borrows the hue of \(biggest.node!.name), one of the biggest")
-        }
+        XCTAssertEqual(Set(arcs.map { "\($0.tone.hue) \($0.tone.level)" }).count, arcs.count,
+                       "no two of the fourteen folders look the same")
         for (a, b) in zip(arcs, arcs.dropFirst()) {
             XCTAssertGreaterThanOrEqual(distance(a.tone.hue, b.tone.hue), ColorBook.minimumDistance - 1e-9,
                                         "\(a.node!.name) and \(b.node!.name) sit side by side")
         }
+    }
+
+    func testPastEightFoldersTheHuesGoRoundAgainInPale() {
+        let nested = folder("f8", [folder("in", [folder("deeper", [file("x", 500)])])])
+        let base = root(folders((0..<8).map { 1_000 - Int64($0) * 10 }) + [nested])
+        let arcs = SunburstLayout.arcs(base: base)
+        let first = arcs.first { $0.node?.name == "f0" }!, ninth = arcs.first { $0.node === nested }!
+        XCTAssertEqual(ninth.tone.hue, first.tone.hue, "the ninth folder starts the hues again")
+        XCTAssertGreaterThan(ninth.tone.level, first.tone.level, "and is paler than the first")
+        // Its own rings still get lighter going out, and never lighter than a full color's outer ring.
+        let family = arcs.filter { SunburstLayout.generations(from: nested, to: $0.owner) != nil }
+        XCTAssertEqual(family.map(\.tone.level), [3, 3, 4])
+        XCTAssertLessThan(family.map(\.tone.level).max()!, SunburstLayout.rings)
+    }
+
+    func testAnOpenedFolderLeadsWithTheColorItShowed() {
+        let colors = ColorBook()
+        let target = folder("target", [folder("big", [file("b", 60)]), folder("small", [file("s", 20)])])
+        let base = root([folder("other", [file("o", 900)]), target])
+        let shown = SunburstLayout.arcs(base: base, colors: colors).first { $0.node === target }!.tone
+        XCTAssertNotEqual(shown.hue, ColorBook.hues[0], "the second folder is not the first color")
+
+        colors.open(target.path, showing: shown.hue)
+        let own = SunburstLayout.arcs(base: target, colors: colors)
+        XCTAssertEqual(own.first { $0.node?.name == "big" }!.tone.hue, shown.hue, "its biggest item keeps its color")
+        XCTAssertNotEqual(own.first { $0.node?.name == "small" }!.tone.hue, shown.hue)
+        // The zoom's last frame is that same layout, and going back up changes nothing.
+        let combined = SunburstLayout.arcs(base: base, detail: target, colors: colors)
+        for arc in own { XCTAssertEqual(combined.first { $0.key == arc.key }!.detailTone, arc.tone) }
+        XCTAssertEqual(combined.first { $0.node === target }!.tone, shown)
     }
 
     func testEveryArcStandsOutFromTheWindowInLightAndDark() {
